@@ -55,12 +55,6 @@ pub enum ModalPart {
         label: String,
         options: Vec<String>,
     },
-    /// 按分类的多选：左边是分类（侧向导航，名称后带已选数），右边是所选分类里的选项。
-    /// 选项序号与 `Checks` 相同（全局序号），`ModalState::checked(id)` 照样取
-    GroupedChecks {
-        id: usize,
-        groups: Vec<(String, Vec<(usize, String)>)>,
-    },
     /// 名称、当前值与右侧按钮（如“文件夹 — 路径 — 浏览...”）；点按钮得到 `ModalAction::Field(序号)`
     Field {
         label: String,
@@ -405,46 +399,6 @@ fn part_ui(
                     }
                 }
             }
-        }
-        ModalPart::GroupedChecks { id, groups } => {
-            let set = checks.entry(*id).or_default();
-            // 当前分类存在 selections 里（与单选的键错开）
-            let key = 1_000_000 + *id;
-            let mut sel = selections
-                .get(&key)
-                .copied()
-                .unwrap_or(0)
-                .min(groups.len().saturating_sub(1));
-            let labels: Vec<String> = groups
-                .iter()
-                .map(|(name, items)| {
-                    let n = items.iter().filter(|(i, _)| set.contains(i)).count();
-                    if n > 0 {
-                        format!("{name} ({n})")
-                    } else {
-                        name.clone()
-                    }
-                })
-                .collect();
-            ui.grid_top(&[Col::Px(200.0), Col::Star(1.0)], |ui| {
-                crate::controls_ext::side_nav(ui, &mut sel, &labels);
-                ui.column(|ui| {
-                    if let Some((_, items)) = groups.get(sel) {
-                        for (oi, label) in items {
-                            let mut on = set.contains(oi);
-                            let changed = ui.keyed(*oi, |ui| ui.checkbox(&mut on, label).changed());
-                            if changed {
-                                if on {
-                                    set.insert(*oi);
-                                } else {
-                                    set.remove(oi);
-                                }
-                            }
-                        }
-                    }
-                });
-            });
-            selections.insert(key, sel);
         }
         ModalPart::Field {
             label,

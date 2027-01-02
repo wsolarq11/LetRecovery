@@ -10,9 +10,9 @@ authors = ["NORMAL-EX"]
 description = "Windows系统一键重装工具"
 
 [features]
-# 内部测试版：界面显示“内部测试版”，构建后 30 天到期（只拦截图形界面启动，不影响命令行和首次登录收尾）。
-# 测试结束、正式发布时从 default 里去掉它即可，标注和到期限制随之消失。
-default = ["internal-preview"]
+default = []
+# 内部测试版：界面显示“内部测试版”，构建后 30 天到期（只拦截图形界面启动，不影响命令行和首次登录收尾），
+# “关于”页里有界面调试。正式版不带；要发测试包时加 --features internal-preview
 internal-preview = []
 # Explicit opt-in for distributable test builds. Production builds omit this feature, which
 # keeps `build_info::DEV` false and removes all test-build labels from the UI.

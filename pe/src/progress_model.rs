@@ -132,7 +132,7 @@ impl AdvancedOptionsSummary {
                 enabled_text(config.disable_device_encryption),
             ),
             row(
-                crate::tr!("移除指定预装应用"),
+                crate::tr!("移除不常用的预装应用"),
                 enabled_text(config.remove_uwp_apps),
             ),
             row(

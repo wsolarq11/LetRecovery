@@ -1,6 +1,7 @@
 // LetRecovery © 2026-present LetRecovery Team (Cloud-PE Dev.)。许可证：Apache 2.0 加附加条款，见 LICENSE。
 //! 系统安装页：选择镜像与映像、安装模式、目标分区和选项后开始安装。
 //! 校验、确认文字和执行都由后端完成（与经典界面相同的规则）；这里只负责收集选择和显示进度。
+use super::preinstall;
 use super::{lock, S};
 use crate::controls_ext::{fit_select, text_link, FitRows};
 use crate::jobs::{self, JobAction, JobHandle};
@@ -17,8 +18,7 @@ type Slot<T> = Arc<Mutex<Option<T>>>;
 pub(super) struct InstallState {
     /// 安装分区下一次自动重读的时刻
     targets_next: f64,
-    /// 预装软件、密码对话框的状态
-    preinstall_ui: crate::modal::ModalState,
+    /// 密码对话框的状态
     secret_ui: crate::modal::ModalState,
     pub(super) image: Option<Result<InstallImage, String>>,
     image_loading: bool,
@@ -64,10 +64,8 @@ pub(super) struct InstallState {
     /// 正在选文件或文件夹；选好的是哪一项的（None = 应答文件）、选了什么
     asking: bool,
     asked: Slot<(Option<String>, Option<PathBuf>)>,
-    preinstall_open: bool,
     /// 正在设置的密码项（高级选项里的 Administrator 密码）
     secret_for: Option<(String, String)>,
-    preinstall_list: Vec<(String, String, bool)>,
     // 小白模式
     easy_plan: Option<EasyPlan>,
     /// 高级选项：当前分组、各折叠卡片是否展开
@@ -86,6 +84,7 @@ pub(super) struct InstallState {
 pub(super) enum Scene {
     Easy,
     Advanced,
+    Preinstall,
     Doubt,
     Notes,
     Confirm(InstallMode),
@@ -108,6 +107,7 @@ pub(super) fn show_scene(ui: &mut Ui, s: &mut S, scene: Scene) {
     match scene {
         Scene::Easy => {}
         Scene::Advanced => s.install.advanced_open = true,
+        Scene::Preinstall => s.preinstall.open(preinstall::From::Install),
         Scene::Doubt | Scene::Notes => {
             let form = form(InstallMode::Reinstall);
             s.install.notes = Some(s.be.precheck(&form));
@@ -401,10 +401,18 @@ pub(super) fn page(ui: &mut Ui, s: &mut S) {
         easy_page(ui, s);
         return;
     }
+    if s.preinstall.is_open() {
+        preinstall::page(ui, s);
+        return;
+    }
     if s.install.advanced_open {
         advanced_page(ui, s);
         return;
     }
+    // Ghost 镜像和 XP / 2003 的安装源没有可选的映像，也不能预装软件
+    let plain = !matches!(&s.install.image, Some(Ok(image)) if image.volumes.is_empty());
+    let unattended = s.install.options.is_some_and(|options| options.unattended);
+    preinstall::tip(ui, s, plain && unattended);
     image_card(ui, s);
     settings_card(ui, s);
     targets(ui, s);
@@ -1031,6 +1039,7 @@ fn easy_page(ui: &mut Ui, s: &mut S) {
 
 /// 离开系统安装页：收起高级选项（先保存）
 pub(super) fn leave(s: &mut S) {
+    s.preinstall.close();
     if s.install.advanced_open {
         s.be.save_advanced();
         s.install.advanced_open = false;
@@ -1091,8 +1100,8 @@ fn child_row(
 fn unattended_tab(ui: &mut Ui, s: &mut S) {
     let unattended = s.install.options.is_some_and(|o| o.unattended);
     let custom = s.be.custom_unattend();
-    let list = s.be.preinstall_options();
-    let count = list.iter().filter(|(_, _, on)| *on).count();
+    let list = s.be.preinstall();
+    let count = list.iter().filter(|choice| choice.on).count();
     let (mut pick, mut clear, mut open) = (false, false, false);
     ui.enabled(unattended, |ui| {
         ui.card(|ui| {
@@ -1114,7 +1123,7 @@ fn unattended_tab(ui: &mut Ui, s: &mut S) {
             ui.grid(&[Col::Auto, Col::Star(1.0), Col::Auto], |ui| {
                 crate::controls_ext::icon(ui, '\u{E71D}');
                 ui.column_gap(2.0, |ui| {
-                    ui.text(&t!("新系统首次登录后自动安装所选软件"));
+                    ui.text(&t!("预装软件"));
                     ui.caption(&crate::i18n::tr_args("已选 {} 项", &[count.to_string()]));
                 });
                 open = ui
@@ -1125,8 +1134,8 @@ fn unattended_tab(ui: &mut Ui, s: &mut S) {
         });
     });
     if open {
-        s.install.preinstall_list = list;
-        s.install.preinstall_open = true;
+        s.preinstall.open(preinstall::From::Advanced);
+        ui.rebuild();
     }
     if clear {
         let _ = s.be.set_custom_unattend(None);
@@ -1211,7 +1220,9 @@ fn advanced_page(ui: &mut Ui, s: &mut S) {
     let mut groups: Vec<&str> = sections.iter().map(|x| x.as_str()).collect();
     groups.push(&unattended);
     s.install.adv_tab = s.install.adv_tab.min(groups.len() - 1);
-    if crate::controls_ext::choices(ui, &mut s.install.adv_tab, &groups) {
+    // 分类按钮停在上面不动，选项很多、滚到下面时也能换
+    let tab = &mut s.install.adv_tab;
+    if ui.pinned(|ui| crate::controls_ext::choices(ui, tab, &groups)) {
         ui.rebuild();
     }
     // 有些选项要知道装的是哪个系统才能给出来
@@ -1300,7 +1311,6 @@ fn advanced_page(ui: &mut Ui, s: &mut S) {
         }
         None => unattended_tab(ui, s),
     }
-    preinstall_modal(ui, s);
     secret_modal(ui, s);
     for (key, on) in toggles {
         if let Err(e) = s.be.set_advanced_toggle(&key, on) {
@@ -1316,71 +1326,6 @@ fn advanced_page(ui: &mut Ui, s: &mut S) {
             AdvKind::File(extensions) => be.pick_file(&c.label, &[(c.label.clone(), extensions)]),
             _ => be.pick_folder(std::path::Path::new("")),
         });
-    }
-}
-
-/// 选择预装软件的对话框（多选）
-fn preinstall_modal(ui: &mut Ui, s: &mut S) {
-    use crate::modal::{self, ModalAction, ModalButton, ModalPart, ModalSpec};
-    if s.install.preinstall_open && !s.install.preinstall_ui.has_checks(0) {
-        let initial: Vec<usize> = s
-            .install
-            .preinstall_list
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, _, on))| *on)
-            .map(|(i, _)| i)
-            .collect();
-        s.install.preinstall_ui.set_checked(0, &initial);
-    }
-    let spec = s.install.preinstall_open.then(|| ModalSpec {
-        title: t!("选择预装软件"),
-        // 名称是“分类 · 软件名”：按分类分组，左边侧向导航选分类
-        parts: vec![ModalPart::GroupedChecks {
-            id: 0,
-            groups: {
-                let mut groups: Vec<(String, Vec<(usize, String)>)> = Vec::new();
-                for (i, (_, label, _)) in s.install.preinstall_list.iter().enumerate() {
-                    let (group, name) = match label.split_once(" · ") {
-                        Some((g, n)) => (g.to_string(), n.to_string()),
-                        None => (t!("其他"), label.clone()),
-                    };
-                    match groups.iter_mut().find(|(g, _)| *g == group) {
-                        Some((_, items)) => items.push((i, name)),
-                        None => groups.push((group, vec![(i, name)])),
-                    }
-                }
-                groups
-            },
-        }],
-        buttons: vec![
-            ModalButton::primary(&t!("确定"), true),
-            ModalButton::normal(&t!("取消")),
-        ],
-    });
-    match modal::show(ui, &mut s.install.preinstall_ui, spec.as_ref()) {
-        Some(ModalAction::Button(0)) => {
-            let ids: Vec<String> = s
-                .install
-                .preinstall_ui
-                .checked(0)
-                .iter()
-                .filter_map(|i| {
-                    s.install
-                        .preinstall_list
-                        .get(*i)
-                        .map(|(id, _, _)| id.clone())
-                })
-                .collect();
-            s.be.set_preinstall(&ids);
-            s.install.preinstall_open = false;
-            ui.rebuild();
-        }
-        Some(_) => {
-            s.install.preinstall_open = false;
-            ui.rebuild();
-        }
-        None => {}
     }
 }
 

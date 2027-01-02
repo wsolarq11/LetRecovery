@@ -29,6 +29,8 @@ mod home;
 mod install;
 #[path = "app_notice.rs"]
 mod notice;
+#[path = "app_preinstall.rs"]
+mod preinstall;
 #[path = "app_risk.rs"]
 mod risk;
 #[path = "app_tasks.rs"]
@@ -168,6 +170,7 @@ pub struct S {
     dl_tab: usize,
     dl_group: usize,
     downloads: downloads::DownloadsState,
+    preinstall: preinstall::PreinstallState,
     /// 右下角的任务列表
     tasks: tasks::TasksState,
     /// 正在卸载的软件
@@ -542,6 +545,7 @@ pub fn build(
         dl_tab: 0,
         dl_group: 0,
         downloads: downloads::DownloadsState::default(),
+        preinstall: preinstall::PreinstallState::default(),
         tasks: tasks::TasksState::default(),
         uninstall: uninstall::UninstallState::default(),
         dl_task: None,

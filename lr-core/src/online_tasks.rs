@@ -247,10 +247,16 @@ fn remove_apps(task: OnlineTask, families: &[&str]) -> Result<()> {
     let store = apps::Store::open()?;
     let mut left = Vec::new();
     for family in families {
-        let packages = store.installed(family)?;
-        if packages.is_empty() {
-            continue;
-        }
+        // 一个查不到、移除不了，不影响其余的
+        let packages = match store.installed(family) {
+            Ok(packages) if packages.is_empty() => continue,
+            Ok(packages) => packages,
+            Err(error) => {
+                note(task, &format!("{family}: find {error:#}"));
+                left.push((*family).to_owned());
+                continue;
+            }
+        };
         for key in retirement_keys(family, &packages, &users) {
             if let Err(error) = Registry::create_key(&key) {
                 note(task, &format!("{family}: marker {error:#}"));
@@ -269,7 +275,11 @@ fn remove_apps(task: OnlineTask, families: &[&str]) -> Result<()> {
                 note(task, &format!("{package}: remove {error:#}"));
             }
         }
-        left.extend(store.installed(family)?);
+        let still = store.installed(family).unwrap_or_default();
+        if still.is_empty() {
+            note(task, &format!("{family}: removed"));
+        }
+        left.extend(still);
     }
     if left.is_empty() {
         Ok(())

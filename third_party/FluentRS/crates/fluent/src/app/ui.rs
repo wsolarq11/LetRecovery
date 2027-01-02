@@ -244,6 +244,9 @@ impl<'a> Ui<'a> {
     /// 竖排（间距 8）
     #[track_caller]
     pub fn column<R>(&mut self, f: impl FnOnce(&mut Ui<'a>) -> R) -> R { self.container(Cont::column(8.0), Deco::None, None, f) }
+    /// 滚动页面时停在最上面不动的一行（分类按钮一类），后面的内容从它下面过去。一页最多一个，放在内容的最前面（LetRecovery 补丁 0009）
+    #[track_caller]
+    pub fn pinned<R>(&mut self, f: impl FnOnce(&mut Ui<'a>) -> R) -> R { self.container(Cont::column(8.0), Deco::None, Some(Lp { fill: true, pin: true, ..Lp::default() }), f) }
     #[track_caller]
     pub fn column_gap<R>(&mut self, gap: f32, f: impl FnOnce(&mut Ui<'a>) -> R) -> R { self.container(Cont::column(gap), Deco::None, None, f) }
     /// 网格：`ui.grid(&[Col::Auto, Col::Star(1.0)], |ui| { ... })`，子项按行依次填入

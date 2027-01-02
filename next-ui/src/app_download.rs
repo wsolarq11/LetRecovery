@@ -16,7 +16,7 @@ use std::collections::HashMap;
 /// 停在这一页时隔多久静默重读一次装着的软件（秒）：在别处装上、卸掉的会自己更新
 const RELOAD: f64 = 30.0;
 /// 一张卡片至少这么宽，窗口更宽时一行多放几张
-const CARD: f32 = 320.0;
+pub(super) const CARD: f32 = 320.0;
 
 /// 后台读到的：本机装着目录里的哪些软件
 pub(super) type PresentSlot = Arc<Mutex<Option<Vec<(ItemRef, Installed)>>>>;
@@ -54,6 +54,11 @@ impl DownloadsState {
         self.present_slot.clone()
     }
 
+    /// 本机装着的这个软件
+    pub(super) fn present(&self, item: ItemRef) -> Option<&Installed> {
+        self.present.get(&item)
+    }
+
     /// 选文件夹的窗口正开着
     pub(super) fn picking(&self) -> bool {
         self.picking
@@ -81,6 +86,13 @@ fn occupied(s: &S) -> bool {
 
 pub(super) fn page(ui: &mut Ui, s: &mut S) {
     poll_folder(ui, s);
+    if let Some(cat) = loaded(ui, s) {
+        catalogue(ui, s, &cat);
+    }
+}
+
+/// 读好的在线目录；还在读、读不到时画出说明，返回 None。预装软件页也用它
+pub(super) fn loaded(ui: &mut Ui, s: &mut S) -> Option<Arc<Catalogue>> {
     let state = match &*lock(&s.shared.catalogue) {
         CatState::Loading => None,
         CatState::Ready(c) => Some(Ok(c.clone())),
@@ -98,9 +110,10 @@ pub(super) fn page(ui: &mut Ui, s: &mut S) {
                 s.downloads.icons_of = loaded;
                 s.downloads.icons = IconStore::default();
             }
-            catalogue(ui, s, &cat)
+            return Some(cat);
         }
     }
+    None
 }
 
 fn catalogue(ui: &mut Ui, s: &mut S, cat: &Catalogue) {
@@ -160,7 +173,7 @@ fn catalogue(ui: &mut Ui, s: &mut S, cat: &Catalogue) {
 }
 
 /// 本机装着哪些：装完、卸完马上重读，平时隔一会儿静默重读
-fn poll_present(ui: &mut Ui, s: &mut S) {
+pub(super) fn poll_present(ui: &mut Ui, s: &mut S) {
     let seen = (tasks::ended(s), uninstall::steps(s));
     let now = ui.now();
     let state = &mut s.downloads;
@@ -186,7 +199,7 @@ fn poll_present(ui: &mut Ui, s: &mut S) {
     }
 }
 
-fn row_of(cat: &Catalogue, item: ItemRef) -> Option<&CatalogueRow> {
+pub(super) fn row_of(cat: &Catalogue, item: ItemRef) -> Option<&CatalogueRow> {
     match item {
         ItemRef::System(i) => cat.systems.get(i),
         ItemRef::Software { group, index } => cat.software.get(group)?.rows.get(index),
@@ -286,7 +299,7 @@ fn software_tab(ui: &mut Ui, s: &mut S, cat: &Catalogue, busy: bool) -> Option<P
     cards(ui, s, cat, &items(s.dl_group), busy)
 }
 
-fn matches_filter(row: &CatalogueRow, filter: &str) -> bool {
+pub(super) fn matches_filter(row: &CatalogueRow, filter: &str) -> bool {
     row.name.to_lowercase().contains(filter) || row.description.to_lowercase().contains(filter)
 }
 
@@ -566,7 +579,7 @@ pub(super) fn poll_folder(ui: &mut Ui, s: &mut S) {
 }
 
 /// 目录给了图标就用它。没有时系统镜像用 Windows 标志（认不出版本就用显示器），软件用分类的图标
-fn face_of(ui: &Ui, s: &S, cat: &Catalogue, item: ItemRef, row: &CatalogueRow) -> Face {
+pub(super) fn face_of(ui: &Ui, s: &S, cat: &Catalogue, item: ItemRef, row: &CatalogueRow) -> Face {
     let picture = if row.icon {
         s.downloads.icons.get(item, &s.be, &ui.proxy())
     } else {
@@ -591,21 +604,25 @@ fn icon(ui: &mut Ui, s: &S, cat: &Catalogue, item: ItemRef, row: &CatalogueRow) 
     ui.custom(|| ItemIcon::new(first), |w| w.set(face));
 }
 
-/// 一行次要信息，空的不显示
-fn meta(ui: &mut Ui, parts: &[&String]) {
-    let line = parts
+/// 一行次要信息，空的不写
+pub(super) fn meta_line(parts: &[&String]) -> String {
+    parts
         .iter()
         .filter(|p| !p.trim().is_empty())
         .map(|p| p.trim())
         .collect::<Vec<_>>()
-        .join(" · ");
+        .join(" · ")
+}
+
+fn meta(ui: &mut Ui, parts: &[&String]) {
+    let line = meta_line(parts);
     if !line.is_empty() {
         ui.caption(&line);
     }
 }
 
 /// 说明太长时截短，卡片高低不至于差太多
-fn short(text: &str, limit: usize) -> String {
+pub(super) fn short(text: &str, limit: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= limit {
         return text.to_string();

@@ -316,7 +316,7 @@ pub trait Backend: Send + Sync + 'static {
         extension: &str,
         description: &str,
     ) -> Option<PathBuf>;
-    /// 开始备份。备份当前系统时任务会先准备重启环境，完成后要求重启
+    /// 开始备份。备份当前系统时从系统快照里读，不用重启；做不了快照时任务会改成准备重启环境，完成后要求重启
     fn start_backup(&self, form: BackupForm) -> Result<Box<dyn Job>, String>;
     /// 立即重启（进入 PE 继续）
     fn restart(&self);
@@ -630,9 +630,10 @@ pub trait Backend: Send + Sync + 'static {
     fn set_advanced_text(&self, key: &str, text: &str);
     /// 离开高级选项页时保存
     fn save_advanced(&self);
-    /// 可预装的软件（标识, 显示名, 是否已选）；在线目录未加载时为空
-    fn preinstall_options(&self) -> Vec<(String, String, bool)>;
-    fn set_preinstall(&self, ids: &[String]);
+    /// 在线目录里可以预装的软件（装好系统、首次登录后自动安装）；目录未加载时为空
+    fn preinstall(&self) -> Vec<PreinstallChoice>;
+    /// 勾选或取消这些软件
+    fn set_preinstall(&self, items: &[ItemRef], on: bool);
 
     // —— 系统安装
     /// 选择自定义应答文件（XP/2003 为 winnt.sif）；返回路径与校验错误
@@ -751,6 +752,16 @@ pub struct Installed {
     pub app: AppRow,
     /// 目录里的比它新
     pub outdated: bool,
+}
+
+/// 一个可以预装的目录软件
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreinstallChoice {
+    pub item: ItemRef,
+    /// 已勾选
+    pub on: bool,
+    /// 新系统自带（Edge、OneDrive）：本机装着也不用提醒
+    pub built_in: bool,
 }
 
 /// 可以打开的位置

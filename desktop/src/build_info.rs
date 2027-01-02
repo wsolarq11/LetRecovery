@@ -9,7 +9,7 @@
 /// production packages remain unmarked unless `dev-build` is intentionally enabled.
 pub const DEV: bool = cfg!(feature = "dev-build");
 
-/// 内部测试版（`internal-preview` 功能，默认开启）：新界面显示“内部测试版”，构建后 30 天到期。
+/// 内部测试版（`internal-preview` 功能，正式版不带）：新界面显示“内部测试版”，构建后 30 天到期。
 /// 正式发布时从 desktop/Cargo.toml 的 default 功能里去掉它，标注与到期限制一起消失。
 pub const INTERNAL_PREVIEW: bool = cfg!(feature = "internal-preview");
 

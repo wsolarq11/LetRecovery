@@ -1,5 +1,6 @@
 // LetRecovery © 2026-present LetRecovery Team (Cloud-PE Dev.)。许可证：Apache 2.0 加附加条款，见 LICENSE。
-//! 系统备份页：选择源分区、格式与保存位置后开始备份。备份当前系统时先准备重启环境，重启后自动完成。
+//! 系统备份页：选择源分区、格式与保存位置后开始备份。备份当前系统时用系统快照，不用重启；做不了快照、或者用的是
+//! Ghost 格式（它直接读硬盘）时，准备好以后重启，重启后自动完成。
 use super::{lock, S};
 use crate::controls_ext::{label_col, FitRows};
 use crate::jobs::{self, JobAction, JobHandle};
@@ -371,7 +372,7 @@ pub(super) fn page(ui: &mut Ui, s: &mut S) {
     let in_pe = s.backup.defaults.as_ref().is_some_and(|d| d.in_pe);
     if start {
         if let Some((_, v)) = &selected {
-            if v.is_system && !in_pe {
+            if v.is_system && !in_pe && format == BackupFormat::Gho {
                 s.backup.confirm_restart = true;
             } else {
                 start_backup(ui, s, format);
@@ -382,7 +383,7 @@ pub(super) fn page(ui: &mut Ui, s: &mut S) {
         let r = ui.dialog(
             &mut s.backup.confirm_restart,
             &t!("重启后完成备份"),
-            &t!("备份当前系统需要重启，重启后自动开始。"),
+            &t!("用 Ghost 格式备份当前系统需要重启，重启后自动开始。其他格式不用重启。"),
             &t!("继续"),
             "",
             &t!("取消"),

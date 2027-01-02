@@ -449,7 +449,12 @@ fn run_direct(
     messages: &Sender<BackupWorkerMessage>,
 ) -> Result<(), String> {
     let intent = authorized.intent;
-    let bound = rebind_authorized_backup_paths(&intent.config, authorized.authorization)?;
+    let mut bound = rebind_authorized_backup_paths(&intent.config, authorized.authorization)?;
+    if let Some(root) = &intent.snapshot_root {
+        // 副本就是刚核对过的这个分区的，内容停在做副本的那一刻
+        log::info!("[BACKUP] 从卷影副本读取: {root}");
+        bound.source_root.clone_from(root);
+    }
     let parent = bound
         .target
         .parent()

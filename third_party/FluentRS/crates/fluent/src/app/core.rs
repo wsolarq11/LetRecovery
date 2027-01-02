@@ -23,8 +23,9 @@ pub enum Align { #[default] Start, Center, End, Stretch }
 /// 节点的布局属性（每次构建由 Ui 重新设置）
 #[derive(Clone, Copy, Debug)]
 pub struct Lp { pub w: Option<f32>, pub h: Option<f32>, /// 窗口还有空余时长高：(最矮, 最高)，见 Resp::stretch
-    pub stretch: Option<(f32, f32)>, pub min_w: f32, pub max_w: f32, pub fill: bool, pub grow: f32, pub align: Option<Align>, pub margin: [f32; 4] }
-impl Default for Lp { fn default() -> Lp { Lp { w: None, h: None, stretch: None, min_w: 0.0, max_w: f32::INFINITY, fill: false, grow: 0.0, align: None, margin: [0.0; 4] } } }
+    pub stretch: Option<(f32, f32)>, pub min_w: f32, pub max_w: f32, pub fill: bool, pub grow: f32, pub align: Option<Align>, pub margin: [f32; 4], /// 滚动时停在页面顶上，见 Ui::pinned
+    pub pin: bool }
+impl Default for Lp { fn default() -> Lp { Lp { w: None, h: None, stretch: None, min_w: 0.0, max_w: f32::INFINITY, fill: false, grow: 0.0, align: None, margin: [0.0; 4], pin: false } } }
 
 /// 网格列宽：Auto = 该列最宽子项；Px = 固定；Star = 按权重分剩余宽度
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,10 +135,13 @@ pub struct Core {
     order: u32,
     /// 本轮构建删除的节点的旧边界（局部重绘用）
     pub removed: Vec<Rect>,
+    /// 停在页面顶上的那一行（Ui::pinned）和它占的整条；没有滚到它时是 None（LetRecovery 补丁 0009）
+    pub pinned: Option<(Id, Rect)>,
+    painting_pin: bool,
 }
 impl Default for Core { fn default() -> Core { Core::new() } }
 impl Core {
-    pub fn new() -> Core { Core { nodes: FxMap::default(), gen: 1, counters: FxMap::default(), order: 0, removed: Vec::new() } }
+    pub fn new() -> Core { Core { nodes: FxMap::default(), gen: 1, counters: FxMap::default(), order: 0, removed: Vec::new(), pinned: None, painting_pin: false } }
     pub fn begin(&mut self) { self.gen = self.gen.wrapping_add(1); self.counters.clear(); self.order = 0; }
     /// 结束一轮构建：删掉这轮没出现的节点
     pub fn end(&mut self) {
@@ -366,8 +370,26 @@ impl Core {
         out.push(root);
         for c in &n.children { self.walk(*c, out); }
     }
+    /// `id` 是不是 `top` 或者在它里面
+    pub fn within(&self, mut id: Id, top: Id) -> bool {
+        for _ in 0..64 {
+            if id == top { return true; }
+            match self.nodes.get(&id) { Some(n) if n.parent != id => id = n.parent, _ => return false }
+        }
+        false
+    }
+    /// 画一块页面。停在顶上的那一行最后画：先把它占的整条擦掉，滚动的内容就像从它下面过去
+    pub fn paint_page(&mut self, root: Id, cv: &mut Canvas, cx: &Ctx, reg: Rect) {
+        self.paint(root, cv, cx, reg);
+        let Some((id, strip)) = self.pinned.filter(|(_, strip)| crate::vis::intersects(*strip, reg)) else { return };
+        cv.erase(strip);
+        self.painting_pin = true;
+        self.paint(id, cv, cx, reg);
+        self.painting_pin = false;
+    }
     /// 绘制 root 子树中与 reg（页面坐标）相交的节点
     pub fn paint(&mut self, root: Id, cv: &mut Canvas, cx: &Ctx, reg: Rect) {
+        if !self.painting_pin && self.pinned.is_some_and(|(id, _)| id == root) { return; }
         let kids = {
             let Some(n) = self.nodes.get_mut(&root) else { return };
             let b = n.w.bounds();

@@ -66,6 +66,9 @@ impl DownloadTask for FakeTask {
     fn cancel(&self) {}
 }
 
+/// 勾选的预装软件
+static PREINSTALLED: std::sync::Mutex<Vec<ItemRef>> = std::sync::Mutex::new(Vec::new());
+
 impl Backend for Mock {
     fn load_catalogue(&self) -> Result<Catalogue, CatalogueError> {
         if self.clock_failure {
@@ -691,13 +694,30 @@ impl Backend for Mock {
     }
     fn set_advanced_text(&self, _k: &str, _t: &str) {}
     fn save_advanced(&self) {}
-    fn preinstall_options(&self) -> Vec<(String, String, bool)> {
-        vec![
-            ("7zip".into(), "压缩 · 7-Zip".into(), true),
-            ("vscode".into(), "开发 · Visual Studio Code".into(), false),
-        ]
+    fn preinstall(&self) -> Vec<PreinstallChoice> {
+        let chosen = PREINSTALLED.lock().unwrap().clone();
+        let groups = self
+            .load_catalogue()
+            .map(|cat| cat.software)
+            .unwrap_or_default();
+        let items = groups.iter().enumerate().flat_map(|(group, g)| {
+            (0..g.rows.len()).map(move |index| ItemRef::Software { group, index })
+        });
+        items
+            .map(|item| PreinstallChoice {
+                item,
+                on: chosen.contains(&item),
+                built_in: false,
+            })
+            .collect()
     }
-    fn set_preinstall(&self, _ids: &[String]) {}
+    fn set_preinstall(&self, items: &[ItemRef], on: bool) {
+        let mut chosen = PREINSTALLED.lock().unwrap();
+        chosen.retain(|item| !items.contains(item));
+        if on {
+            chosen.extend(items);
+        }
+    }
     fn quick_load(&self) {}
     fn quick_view(&self) -> QuickView {
         const GB: u64 = 1 << 30;
@@ -1468,7 +1488,7 @@ fn shoot(dir: &Path, fonts_dir: Option<&Path>, s: &Shot) -> Headless {
 
 /// 打开工具箱里的一个工具，等它读完
 /// 同 `shoot`，窗口大小自己定
-fn small_shot(dir: &Path, fonts_dir: Option<&Path>, s: &Shot, w: f32, h: f32) {
+fn small_shot(dir: &Path, fonts_dir: Option<&Path>, s: &Shot, w: f32, h: f32) -> Headless {
     set_language(s.lang);
     let backend = Arc::new(Mock {
         lang: Mutex::new(s.lang.into()),
@@ -1477,7 +1497,8 @@ fn small_shot(dir: &Path, fonts_dir: Option<&Path>, s: &Shot, w: f32, h: f32) {
     let (app, state, _) = build(config(s.region, s.date, s.hour, s.clock), backend, None);
     let (cfg, b) = app.into_parts(state);
     let fonts = fluent::text::Fonts::load(fonts_dir);
-    let mut head = Headless::new(cfg, b, w, h, 1.25, Theme::Light, fonts);
+    let theme = if s.dark { Theme::Dark } else { Theme::Light };
+    let mut head = Headless::new(cfg, b, w, h, 1.25, theme, fonts);
     head.root.goto(s.page);
     head.settle(0.3);
     std::thread::sleep(std::time::Duration::from_millis(150));
@@ -1485,6 +1506,7 @@ fn small_shot(dir: &Path, fonts_dir: Option<&Path>, s: &Shot, w: f32, h: f32) {
     head.settle(1.0);
     head.save(&dir.join(format!("{}.png", s.name)));
     println!("{}", s.name);
+    head
 }
 
 fn open_tool(fd: Option<&Path>, tool: ToolId, dark: bool) -> Headless {
@@ -1750,6 +1772,116 @@ fn software_shots(dir: &Path, fd: Option<&Path>, base: &Shot) {
     }
 }
 
+/// 预装软件：系统安装页的提示 → 一并安装 → 查看 → 点卡片、换分类；高级选项滚动时分类按钮不动
+fn preinstall_shots(dir: &Path, fd: Option<&Path>, base: &Shot) {
+    let save = |h: &Headless, name: &str| {
+        h.save(&dir.join(format!("{name}.png")));
+        println!("{name}");
+    };
+    for (lang, dark, wide, tall) in [
+        ("zh-CN", false, 1100.0, 740.0),
+        ("zh-CN", true, 1100.0, 740.0),
+        ("de-DE", false, 1100.0, 740.0),
+        ("ja-JP", false, 800.0, 560.0),
+    ] {
+        PREINSTALLED.lock().unwrap().clear();
+        let suffix = format!("_{}{}", &lang[..2], if dark { "_dark" } else { "" });
+        let shot = Shot {
+            name: "install_main",
+            page: 1,
+            dark,
+            lang,
+            ..*base
+        };
+        let mut h = small_shot(dir, fd, &shot, wide, tall);
+        let wait = |h: &mut Headless| {
+            for _ in 0..3 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                h.root.refresh();
+                h.settle(0.4);
+            }
+        };
+        wait(&mut h);
+        save(&h, &format!("preinstall_tip{suffix}"));
+        let Some((x, y)) = info_action(&h) else {
+            panic!("系统安装页没有预装软件的提示");
+        };
+        h.click(x, y);
+        wait(&mut h);
+        save(&h, &format!("preinstall_taken{suffix}"));
+        let (x, y) = info_action(&h).expect("查看");
+        h.click(x, y);
+        wait(&mut h);
+        save(&h, &format!("preinstall_page{suffix}"));
+        let cards = pick_cards(&h);
+        let (x, y) = cards[0];
+        h.click(x, y);
+        h.settle(0.6);
+        h.move_to(5.0, 5.0);
+        h.settle(0.4);
+        save(&h, &format!("preinstall_page_off{suffix}"));
+        h.wheel(wide - 200.0, tall - 200.0, -2.0);
+        h.settle(0.6);
+        save(&h, &format!("preinstall_page_scrolled{suffix}"));
+    }
+}
+
+/// 高级选项：窗口矮的时候滚动页面，最上面的分类按钮不动、还能点
+fn advanced_scroll_shots(dir: &Path, fd: Option<&Path>, base: &Shot) {
+    std::env::set_var("PREVIEW_ADVANCED", "1");
+    for (lang, dark) in [("zh-CN", false), ("zh-CN", true), ("de-DE", false)] {
+        let suffix = format!("_{}{}", &lang[..2], if dark { "_dark" } else { "" });
+        let shot = Shot {
+            name: "advanced_top",
+            page: 1,
+            dark,
+            lang,
+            ..*base
+        };
+        let mut h = small_shot(dir, fd, &shot, 800.0, 440.0);
+        h.save(&dir.join(format!("advanced_top{suffix}.png")));
+        h.wheel(500.0, 300.0, -1.0);
+        h.settle(0.6);
+        h.move_to(5.0, 5.0);
+        h.settle(0.4);
+        h.save(&dir.join(format!("advanced_scrolled{suffix}.png")));
+        println!("advanced{suffix}");
+    }
+    std::env::remove_var("PREVIEW_ADVANCED");
+}
+
+/// 页面上第一个信息栏的操作按钮的中心
+fn info_action(h: &Headless) -> Option<(f32, f32)> {
+    use fluent::app::widgets::InfoW;
+    let origin = h.root.page_org;
+    h.root.core.nodes.values().find_map(|node| {
+        let info = node.w.as_any().downcast_ref::<InfoW>()?;
+        let r = info.b.action_rect?;
+        Some((origin.0 + r.x + r.w * 0.5, origin.1 + r.y + r.h * 0.5))
+    })
+}
+
+/// 可以勾选的软件卡片的中心，从上到下、从左到右
+fn pick_cards(h: &Headless) -> Vec<(f32, f32)> {
+    let origin = h.root.page_org;
+    let mut cards: Vec<(u32, (f32, f32))> = h
+        .root
+        .core
+        .nodes
+        .values()
+        .filter(|node| node.w.as_any().is::<next_ui::pick_card::PickCard>())
+        .map(|node| {
+            let r = node.w.rect();
+            (
+                node.order,
+                (origin.0 + r.x + r.w * 0.5, origin.1 + r.y + r.h * 0.5),
+            )
+        })
+        .collect();
+    cards.sort_by_key(|(order, _)| *order);
+    cards.into_iter().map(|(_, at)| at).collect()
+}
+
 /// 页面上红色按钮的中心
 fn danger_buttons(h: &mut Headless) -> Vec<(f32, f32)> {
     use fluent::app::widgets::{BtnKind, ButtonW};
@@ -2005,6 +2137,10 @@ fn main() {
         }
         // 在线下载的软件：没装的、旧了的、最新的，以及卸载的过程
         "software" => return software_shots(&dir, fd, &base),
+        "preinstall" => {
+            preinstall_shots(&dir, fd, &base);
+            return advanced_scroll_shots(&dir, fd, &base);
+        }
         // 主页的春、夏、秋
         "seasons" => return season_shots(&dir, fd, &base),
         // 一键分区里的分区图

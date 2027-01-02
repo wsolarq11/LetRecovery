@@ -26,6 +26,8 @@ pub struct DirectBackupIntent {
     pub config: BackupConfig,
     pub capture_directory: String,
     pub task: DirectBackupTaskKind,
+    /// 备份正在使用的系统时，从这个卷影副本里读（以反斜杠结尾的根目录）；其余情况直接读分区
+    pub snapshot_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -140,6 +142,7 @@ pub fn plan_backup_launch(
             config: config.clone(),
             capture_directory: format!("{}\\", config.source_partition),
             task: direct_task(config)?,
+            snapshot_root: None,
         }),
         BackupLaunchMode::ViaPe => {
             let pe = first_available_pe.ok_or(BackupPlanningError::PeUnavailable)?;
@@ -150,6 +153,23 @@ pub fn plan_backup_launch(
         }
     };
     Ok(BackupLaunchPlan { preview, intent })
+}
+
+/// 在 Windows 里直接备份正在使用的系统：从卷影副本里读，不用重启。做不了副本时由调用的一方改用
+/// [`plan_backup_launch`] 的结果（重启到 PE 里备份）。Ghost 直接读硬盘，用不了副本，返回 `None`
+pub fn plan_snapshot_backup(
+    config: &BackupConfig,
+) -> Result<Option<DirectBackupIntent>, BackupPlanningError> {
+    validate_minimum_config(config)?;
+    let task = direct_task(config)?;
+    Ok(
+        (task != DirectBackupTaskKind::Ghost).then(|| DirectBackupIntent {
+            config: config.clone(),
+            capture_directory: format!("{}\\", config.source_partition),
+            task,
+            snapshot_root: None,
+        }),
+    )
 }
 
 fn validate_minimum_config(config: &BackupConfig) -> Result<(), BackupPlanningError> {
@@ -290,6 +310,20 @@ mod tests {
         };
         assert_eq!(intent.config.wim_engine, 1);
         assert_eq!(intent.pe.filename, "LetRecovery_PE.wim");
+    }
+
+    /// 备份正在使用的系统：除了 Ghost 都能从快照里读，不要求有可用的 PE
+    #[test]
+    fn only_ghost_cannot_be_read_from_a_snapshot() {
+        for format in 0..3 {
+            let intent = plan_snapshot_backup(&config(format)).unwrap().unwrap();
+            assert_eq!(intent.capture_directory, r"C:\");
+            assert!(intent.snapshot_root.is_none());
+        }
+        assert!(plan_snapshot_backup(&config(3)).unwrap().is_none());
+        let mut broken = config(0);
+        broken.save_path.clear();
+        assert!(plan_snapshot_backup(&broken).is_err());
     }
 
     #[test]

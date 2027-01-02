@@ -1,15 +1,16 @@
 diff -ruN a/crates/fluent/src/app/core.rs b/crates/fluent/src/app/core.rs
---- a/crates/fluent/src/app/core.rs	2027-01-02 09:21:02.237914621 +0000
-+++ b/crates/fluent/src/app/core.rs	2027-01-02 03:10:56.000000000 +0000
-@@ -22,15 +22,26 @@
+--- a/crates/fluent/src/app/core.rs	2027-01-02 15:16:28.608238310 +0000
++++ b/crates/fluent/src/app/core.rs	2027-01-02 11:54:01.621499173 +0000
+@@ -22,15 +22,27 @@
  
  /// 节点的布局属性（每次构建由 Ui 重新设置）
  #[derive(Clone, Copy, Debug)]
 -pub struct Lp { pub w: Option<f32>, pub h: Option<f32>, pub min_w: f32, pub max_w: f32, pub fill: bool, pub grow: f32, pub align: Option<Align>, pub margin: [f32; 4] }
 -impl Default for Lp { fn default() -> Lp { Lp { w: None, h: None, min_w: 0.0, max_w: f32::INFINITY, fill: false, grow: 0.0, align: None, margin: [0.0; 4] } } }
 +pub struct Lp { pub w: Option<f32>, pub h: Option<f32>, /// 窗口还有空余时长高：(最矮, 最高)，见 Resp::stretch
-+    pub stretch: Option<(f32, f32)>, pub min_w: f32, pub max_w: f32, pub fill: bool, pub grow: f32, pub align: Option<Align>, pub margin: [f32; 4] }
-+impl Default for Lp { fn default() -> Lp { Lp { w: None, h: None, stretch: None, min_w: 0.0, max_w: f32::INFINITY, fill: false, grow: 0.0, align: None, margin: [0.0; 4] } } }
++    pub stretch: Option<(f32, f32)>, pub min_w: f32, pub max_w: f32, pub fill: bool, pub grow: f32, pub align: Option<Align>, pub margin: [f32; 4], /// 滚动时停在页面顶上，见 Ui::pinned
++    pub pin: bool }
++impl Default for Lp { fn default() -> Lp { Lp { w: None, h: None, stretch: None, min_w: 0.0, max_w: f32::INFINITY, fill: false, grow: 0.0, align: None, margin: [0.0; 4], pin: false } } }
  
  /// 网格列宽：Auto = 该列最宽子项；Px = 固定；Star = 按权重分剩余宽度
  #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +32,22 @@ diff -ruN a/crates/fluent/src/app/core.rs b/crates/fluent/src/app/core.rs
  
  /// 节点上一次构建以来发生的事件（下一次构建时交给应用，读后清零）
  #[derive(Clone, Copy, Debug, Default)]
-@@ -185,7 +196,7 @@
+@@ -123,10 +135,13 @@
+     order: u32,
+     /// 本轮构建删除的节点的旧边界（局部重绘用）
+     pub removed: Vec<Rect>,
++    /// 停在页面顶上的那一行（Ui::pinned）和它占的整条；没有滚到它时是 None（LetRecovery 补丁 0009）
++    pub pinned: Option<(Id, Rect)>,
++    painting_pin: bool,
+ }
+ impl Default for Core { fn default() -> Core { Core::new() } }
+ impl Core {
+-    pub fn new() -> Core { Core { nodes: FxMap::default(), gen: 1, counters: FxMap::default(), order: 0, removed: Vec::new() } }
++    pub fn new() -> Core { Core { nodes: FxMap::default(), gen: 1, counters: FxMap::default(), order: 0, removed: Vec::new(), pinned: None, painting_pin: false } }
+     pub fn begin(&mut self) { self.gen = self.gen.wrapping_add(1); self.counters.clear(); self.order = 0; }
+     /// 结束一轮构建：删掉这轮没出现的节点
+     pub fn end(&mut self) {
+@@ -185,7 +200,7 @@
          (size.0 + m[0] + m[2], size.1 + m[1] + m[3])
      }
      fn measure_children(&mut self, c: &Cont, kids: &[Id], cw: f32, cx: &Ctx) -> (f32, f32) {
@@ -40,7 +56,7 @@ diff -ruN a/crates/fluent/src/app/core.rs b/crates/fluent/src/app/core.rs
              Kind::Column => {
                  let (mut w, mut h) = (0.0f32, 0.0f32);
                  for (i, k) in kids.iter().enumerate() { let s = self.measure(*k, cw, cx); w = w.max(s.0); h += s.1 + if i > 0 { c.gap } else { 0.0 }; }
-@@ -211,6 +222,8 @@
+@@ -211,6 +226,8 @@
                      (if grow { cw.max(w) } else { w }, h)
                  }
              }
@@ -49,7 +65,7 @@ diff -ruN a/crates/fluent/src/app/core.rs b/crates/fluent/src/app/core.rs
              Kind::Grid(cols) => {
                  let widths = self.grid_cols(cols, c.gap, kids, cw, cx);
                  let nc = cols.len().max(1);
-@@ -262,10 +275,15 @@
+@@ -262,10 +279,15 @@
          let pad = [c.pad[0] + inset[0], c.pad[1] + inset[1], c.pad[2] + inset[2], c.pad[3] + inset[3]];
          let kids = n.children.clone();
          let area = Rect::new(inner.x + pad[0], inner.y + pad[1], (inner.w - pad[0] - pad[2]).max(0.0), (inner.h - pad[1] - pad[3]).max(0.0));
@@ -67,7 +83,7 @@ diff -ruN a/crates/fluent/src/app/core.rs b/crates/fluent/src/app/core.rs
                      let (sz, lp) = { let n = &self.nodes[&k]; (n.size, n.lp) };
                      let full = (sz.0 + lp.margin[0] + lp.margin[2], sz.1 + lp.margin[1] + lp.margin[3]);
                      let al = lp.align.unwrap_or(c.align);
-@@ -273,9 +291,11 @@
+@@ -273,9 +295,11 @@
                          match al { Align::Center => (area.x + ((area.w - full.0) * 0.5).max(0.0), full.0), Align::End => (area.x + (area.w - full.0).max(0.0), full.0), _ => (area.x, full.0) }
                      };
                      // 伸展到整列宽时：内容宽度跟着变，按新宽度重新测量（换行文本、卡片等）
@@ -82,7 +98,7 @@ diff -ruN a/crates/fluent/src/app/core.rs b/crates/fluent/src/app/core.rs
                  }
              }
              Kind::Row { wrap } => {
-@@ -316,6 +336,7 @@
+@@ -316,6 +340,7 @@
                      y += lh + c.row_gap;
                  }
              }
@@ -90,6 +106,33 @@ diff -ruN a/crates/fluent/src/app/core.rs b/crates/fluent/src/app/core.rs
              Kind::Grid(cols) => {
                  let widths = self.grid_cols(cols, c.gap, &kids, area.w, cx);
                  let nc = cols.len().max(1);
+@@ -345,8 +370,26 @@
+         out.push(root);
+         for c in &n.children { self.walk(*c, out); }
+     }
++    /// `id` 是不是 `top` 或者在它里面
++    pub fn within(&self, mut id: Id, top: Id) -> bool {
++        for _ in 0..64 {
++            if id == top { return true; }
++            match self.nodes.get(&id) { Some(n) if n.parent != id => id = n.parent, _ => return false }
++        }
++        false
++    }
++    /// 画一块页面。停在顶上的那一行最后画：先把它占的整条擦掉，滚动的内容就像从它下面过去
++    pub fn paint_page(&mut self, root: Id, cv: &mut Canvas, cx: &Ctx, reg: Rect) {
++        self.paint(root, cv, cx, reg);
++        let Some((id, strip)) = self.pinned.filter(|(_, strip)| crate::vis::intersects(*strip, reg)) else { return };
++        cv.erase(strip);
++        self.painting_pin = true;
++        self.paint(id, cv, cx, reg);
++        self.painting_pin = false;
++    }
+     /// 绘制 root 子树中与 reg（页面坐标）相交的节点
+     pub fn paint(&mut self, root: Id, cv: &mut Canvas, cx: &Ctx, reg: Rect) {
++        if !self.painting_pin && self.pinned.is_some_and(|(id, _)| id == root) { return; }
+         let kids = {
+             let Some(n) = self.nodes.get_mut(&root) else { return };
+             let b = n.w.bounds();
 diff -ruN a/crates/fluent/src/app/guard.rs b/crates/fluent/src/app/guard.rs
 --- a/crates/fluent/src/app/guard.rs	1970-01-01 00:00:00.000000000 +0000
 +++ b/crates/fluent/src/app/guard.rs	2027-01-02 05:43:48.000000000 +0000
@@ -222,7 +265,7 @@ diff -ruN a/crates/fluent/src/app/guard.rs b/crates/fluent/src/app/guard.rs
 +    }
 +}
 diff -ruN a/crates/fluent/src/app/headless.rs b/crates/fluent/src/app/headless.rs
---- a/crates/fluent/src/app/headless.rs	2027-01-02 09:21:02.238211615 +0000
+--- a/crates/fluent/src/app/headless.rs	2027-01-02 15:16:28.608487849 +0000
 +++ b/crates/fluent/src/app/headless.rs	2027-01-01 13:42:36.000000000 +0000
 @@ -35,7 +35,7 @@
      pub fn new(cfg: AppCfg, build: Box<dyn FnMut(&mut Ui, usize)>, w: f32, h: f32, scale: f32, theme: Theme, fonts: Fonts) -> Headless {
@@ -249,7 +292,7 @@ diff -ruN a/crates/fluent/src/app/headless.rs b/crates/fluent/src/app/headless.r
      /// 推进时间直到没有动画（最多 secs 秒），每 1/60 秒一帧
      pub fn settle(&mut self, secs: f64) {
 diff -ruN a/crates/fluent/src/app/mod.rs b/crates/fluent/src/app/mod.rs
---- a/crates/fluent/src/app/mod.rs	2027-01-02 09:21:02.238340402 +0000
+--- a/crates/fluent/src/app/mod.rs	2027-01-02 15:16:28.608590516 +0000
 +++ b/crates/fluent/src/app/mod.rs	2027-01-02 03:27:18.000000000 +0000
 @@ -41,6 +41,7 @@
  pub mod flyout;
@@ -336,9 +379,27 @@ diff -ruN a/crates/fluent/src/app/mod.rs b/crates/fluent/src/app/mod.rs
  
  pub mod prelude {
 diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
---- a/crates/fluent/src/app/root.rs	2027-01-02 09:21:02.238525952 +0000
-+++ b/crates/fluent/src/app/root.rs	2027-01-02 08:20:49.289061382 +0000
-@@ -91,6 +91,8 @@
+--- a/crates/fluent/src/app/root.rs	2027-01-02 15:16:28.608760978 +0000
++++ b/crates/fluent/src/app/root.rs	2027-01-02 11:55:38.117179914 +0000
+@@ -50,6 +50,8 @@
+ const BAR_OPENS: f64 = 0.22;
+ const BAR_CLOSES: f64 = 0.16;
+ const BAR_GAP: f32 = -6.0;
++/// 停在顶上的那一行（Ui::pinned）和下面滚动的内容之间留的空
++const PIN_GAP: f32 = 8.0;
+ #[derive(Default)]
+ struct Touch { active: bool, start: (f32, f32), last: (f32, f32), t0: f64, mode: u8, target: Option<Id>, samples: Vec<(f64, f32, f32)>, long: bool, pan_node: Option<Id> }
+ struct Kinetic { vx: f32, vy: f32, t: f64, node: Option<Id> }
+@@ -82,6 +84,8 @@
+     smooth: Option<(f32, f32, f64)>,
+     kinetic: Option<Kinetic>,
+     pub page_org: (f32, f32),
++    /// 滚动时停在顶上的那一行，和它没有滚动时的位置（Ui::pinned）
++    pin: Option<(Id, Rect)>,
+     vbar: ScrollBar,
+     under: Canvas,
+     over: Canvas,
+@@ -91,6 +95,8 @@
      page_band: (f32, f32),
      page_valid: bool,
      last_layout_w: f32,
@@ -347,7 +408,7 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
      prev: FxMap<Id, (u64, Rect)>,
      prev_nav: Option<ShellDamage>,
      /// 底层内容上次是按多大的窗口（像素）画的；底层画布按容量分配，改大小时只重画新露出的边缘
-@@ -144,12 +146,16 @@
+@@ -144,12 +150,16 @@
      pub is_kid: bool,
      /// 主窗口是否显示（ui.set_window_visible）
      pub visible: bool,
@@ -364,7 +425,7 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
      last_dark: bool,
      /// 上一帧结束时还有动画在进行（保证动画结束后再画一帧终态）
      anim_tail: bool,
-@@ -180,20 +186,30 @@
+@@ -180,20 +190,30 @@
  fn page_root(p: usize) -> Id { Id(mix(0xA11C_E000, p as u64)) }
  fn lid_of(id: Id) -> u32 { (id.0 as u32) & 0x3FFF_FFFF }
  
@@ -386,8 +447,9 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
              core: Core::new(), build, title: cfg.title, pages: cfg.pages, footer: cfg.footer, nav, page: 0,
              theme_mode: cfg.theme, system_theme, palette, transparent, seamless, need_build: true, need_layout: true, i18n_gen: 0,
              win: (1.0, 1.0), px: (1, 1), scale: 1.0, viewport: Rect::default(), extent: (0.0, 0.0), scroll: 0.0, shift: 0.0, smooth: None, kinetic: None,
-             page_org: (0.0, 0.0), vbar: ScrollBar::new(true), under: Canvas::new(1, 1, 1.0), over: Canvas::new(1, 1, 1.0), page_cv: Canvas::new(1, 1, 1.0),
+-            page_org: (0.0, 0.0), vbar: ScrollBar::new(true), under: Canvas::new(1, 1, 1.0), over: Canvas::new(1, 1, 1.0), page_cv: Canvas::new(1, 1, 1.0),
 -            page_top: 0.0, page_band: (0.0, 0.0), page_valid: false, last_layout_w: -1.0, prev: FxMap::default(), prev_nav: None, under_px: (0, 0), prev_under_static: 0, prev_bar: 0, uo_full: true, over_map: (true, 0, 0, 0), order: Vec::new(),
++            page_org: (0.0, 0.0), pin: None, vbar: ScrollBar::new(true), under: Canvas::new(1, 1, 1.0), over: Canvas::new(1, 1, 1.0), page_cv: Canvas::new(1, 1, 1.0),
 +            page_top: 0.0, page_band: (0.0, 0.0), page_valid: false, last_layout_w: -1.0, stretched_h: None, prev: FxMap::default(), prev_nav: None, under_px: (0, 0), prev_under_static: 0, prev_bar: 0, uo_full: true, over_map: (true, 0, 0, 0), order: Vec::new(),
              hover: None, capture: None, focus: None, kbd: false, nav_cap: false, bar_cap: false, pops: FxMap::default(), shadows: FxMap::default(), shadow_next: 1, shadow_scale: 0.0,
              tip: Tip { node: None, since: 0.0, text: String::new(), anchor: Rect::default(), at: (0.0, 0.0), shown: None, hide: None, cv: None, key: 0, panel: Rect::default(), touch: false },
@@ -397,7 +459,7 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
          }
      }
      fn make_nav(pages: &[PageDef], footer: &[PageDef]) -> NavView {
-@@ -324,13 +340,39 @@
+@@ -324,13 +344,39 @@
          all.get(self.page).map(|p| tr(&p.title)).unwrap_or_default()
      }
  
@@ -439,7 +501,7 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
          self.build = build;
          self.apply(reqs, cx);
      }
-@@ -432,7 +474,7 @@
+@@ -432,7 +478,7 @@
          self.page_back = r.page_back;
          if r.again { self.need_build = true; }
      }
@@ -448,7 +510,7 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
          let n = self.pages.len() + self.footer.len();
          if p >= n || p == self.page || self.hidden.contains(&p) { return; }
          // 导航历史（WinUI Gallery：Frame.BackStack；NavigationView.IsBackEnabled = Frame.CanGoBack）
-@@ -486,17 +528,34 @@
+@@ -486,17 +532,35 @@
          self.stats.layouts += 1;
          let root = page_root(self.page);
          let w = self.viewport.w.max(1.0);
@@ -473,6 +535,7 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
 +        }
          self.core.arrange(root, Rect::new(0.0, 0.0, w, h), cx);
          self.extent = (w, h);
++        self.pin = self.order.iter().find_map(|id| self.core.get(*id).filter(|n| n.lp.pin).map(|n| (*id, n.w.rect())));
          // 高度跟着内容走的子窗口：内容高度变了，让主窗口再构建一次把窗口改成这么高
          if self.fits && (h - self.fit_h).abs() > 0.5 { self.fit_h = h; self.need_build = true; }
          self.last_layout_w = w;
@@ -488,7 +551,47 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
      }
      fn arrange_shell(&mut self, cx: &Ctx) {
          let title = match &self.title_ovr { Some(Some(t)) => t.clone(), Some(None) => String::new(), None => self.page_title() };
-@@ -647,7 +706,8 @@
+@@ -574,12 +638,26 @@
+         let s = cx.scale;
+         self.scroll = lr(self.scroll.clamp(0.0, self.max_scroll()), s);
+         self.page_org = (lr(self.viewport.x + self.shift, s), lr(self.viewport.y - self.scroll, s));
++        self.place_pin(cx);
+         let size = cx.res.num("ScrollBarSize").unwrap_or(12.0);
+         let vp = self.viewport;
+         self.vbar.visible = self.extent.1 > vp.h + 0.5;
+         self.vbar.viewport = vp.h; self.vbar.extent = self.extent.1; self.vbar.offset = self.scroll;
+         self.vbar.rect = Rect::new(vp.right() - size, vp.y, size, vp.h);
+     }
++    /// 停在顶上的那一行（Ui::pinned）：滚动多少就往下挪多少，看起来一点没动；它和它上面的空白每次都重画（LetRecovery 补丁 0009）
++    fn place_pin(&mut self, cx: &Ctx) {
++        let mut strip = None;
++        if let Some((id, home)) = self.pin {
++            let y = home.y + self.scroll;
++            if self.scroll > 0.0 { strip = Some((id, Rect::new(0.0, self.scroll, self.extent.0, home.bottom() + PIN_GAP))); }
++            if self.core.get(id).is_some_and(|n| (n.w.rect().y - y).abs() > 0.01) { self.core.arrange(id, Rect::new(home.x, y, home.w, home.h), cx); }
++        }
++        if strip != self.core.pinned {
++            for (_, r) in [strip, self.core.pinned].into_iter().flatten() { self.core.removed.push(r); }
++            self.core.pinned = strip;
++        }
++    }
+     fn scroll_by(&mut self, dy: f32, now: f64) {
+         let base = self.smooth.map(|s| s.1).unwrap_or(self.scroll);
+         let to = (base + dy).clamp(0.0, self.max_scroll());
+@@ -591,9 +669,10 @@
+     fn scroll_into_view(&mut self, id: Id, now: f64) {
+         let Some(n) = self.core.get(id) else { return };
+         let r = n.w.rect();
++        // 停在顶上的那一行一直看得见；别的不能滚到它下面去
++        let m = match self.pin { Some((pin, _)) if self.core.within(id, pin) => return, Some((_, home)) => 12.0 + home.bottom() + PIN_GAP, None => 12.0 };
+         let (top, bottom) = (self.scroll, self.scroll + self.viewport.h);
+-        let m = 12.0;
+-        let to = if r.y - m < top { r.y - m } else if r.bottom() + m > bottom { r.bottom() + m - self.viewport.h } else { return };
++        let to = if r.y - m < top { r.y - m } else if r.bottom() + 12.0 > bottom { r.bottom() + 12.0 - self.viewport.h } else { return };
+         let to = to.clamp(0.0, self.max_scroll());
+         self.smooth = Some((self.scroll, to, now));
+     }
+@@ -647,7 +726,8 @@
          if let Some(nv) = &mut self.nav { if nv.back_enabled != can_back { nv.back_enabled = can_back; } }
          let t0 = prof_on().then(std::time::Instant::now);
          self.arrange_shell(cx);
@@ -498,8 +601,74 @@ diff -ruN a/crates/fluent/src/app/root.rs b/crates/fluent/src/app/root.rs
          let t_layout = t0.map(|t| t.elapsed().as_secs_f64() * 1e3);
          self.step_scroll(cx);
          // 浮层需要知道窗口范围（页面坐标）
+@@ -700,11 +780,14 @@
+             self.sub_lids.clear();
+             let (po, sub) = (self.page_org, &mut self.sub_lids);
+             let inert = &self.inert_ids;
++            // 动画中的内容也要从停在顶上的那一行下面过去
++            let below = self.core.pinned.map(|(pin, strip)| (pin, ((v.y + strip.h) * s).round()));
+             for id in &self.order {
+                 // 子树层里的控件：它们的合成层已贴进子树层
+                 if !inert.is_empty() && inert.contains_key(id) { continue; }
++                if self.core.get(*id).is_none_or(|n| n.w.comp_layers().is_empty()) { continue; }
++                let roof = match below { Some((pin, y)) if !self.core.within(*id, pin) => y, _ => clip[1] };
+                 let Some(n) = self.core.nodes.get_mut(id) else { continue };
+-                if n.w.comp_layers().is_empty() { continue; }
+                 let ops: Vec<f32> = (0..n.w.comp_layers().len()).map(|k| n.w.layer_opacity(k, cx.now)).collect();
+                 for (k, l) in n.w.comp_layers_mut().iter_mut().enumerate() {
+                     if l.parts.is_empty() { l.dirty.clear(); continue; }
+@@ -712,7 +795,7 @@
+                     let lid = SUB_LAYER | ((mix(id.0, k as u64) as u32) & 0x0FFF_FFFF);
+                     sub.insert(lid, (*id, k));
+                     for r in l.dirty.drain(..) { out.dirty.push((LayerId::Pop(lid), r)); }
+-                    let c = [((po.0 + l.clip.x) * s).round().max(clip[0]), ((po.1 + l.clip.y) * s).round().max(clip[1]), ((po.0 + l.clip.right()) * s).round().min(clip[2]), ((po.1 + l.clip.bottom()) * s).round().min(clip[3])];
++                    let c = [((po.0 + l.clip.x) * s).round().max(clip[0]), ((po.1 + l.clip.y) * s).round().max(roof), ((po.0 + l.clip.right()) * s).round().min(clip[2]), ((po.1 + l.clip.bottom()) * s).round().min(clip[3])];
+                     if c[2] <= c[0] || c[3] <= c[1] { continue; }
+                     let (ax, ay) = (((po.0 + l.anchor.0) * s).round(), ((po.1 + l.anchor.1) * s).round());
+                     for (src, off) in &l.parts {
+@@ -869,7 +952,7 @@
+             let mut sc = Canvas::new(w, h, s);
+             sc.off = (r[0] as f32, r[1] as f32 + top_px);
+             let reg = Rect::new(r[0] as f32 / s, self.page_top + r[1] as f32 / s, w as f32 / s, h as f32 / s);
+-            self.core.paint(root, &mut sc, cx, reg);
++            self.core.paint_page(root, &mut sc, cx, reg);
+             crate::canvas::xfer(&sc.pm, 0, 0, &mut self.page_cv.pm, r[0], r[1], w as i32, h as i32, false);
+             self.stats.page_px += (w * h) as u64;
+             out.dirty.push((LayerId::Page, r));
+@@ -886,7 +969,7 @@
+             let mut sc = Canvas::new(w, ph, s);
+             sc.off = (0.0, py0 as f32 + top_px);
+             let reg = Rect::new(0.0, self.page_top + py0 as f32 / s, w as f32 / s, ph as f32 / s);
+-            self.core.paint(root, &mut sc, cx, reg);
++            self.core.paint_page(root, &mut sc, cx, reg);
+             crate::canvas::xfer(&sc.pm, 0, y0 - py0, &mut self.page_cv.pm, 0, y0, w as i32, y1 - y0, false);
+             self.stats.page_px += (w * ph) as u64;
+             out.dirty.push((LayerId::Page, [0, y0, w as i32, y1]));
+@@ -1649,9 +1732,11 @@
+     fn hit(&self, x: f32, y: f32) -> Option<Id> {
+         if !self.viewport.contains(x - self.shift, y) { return None; }
+         let (lx, ly) = (x - self.page_org.0, y - self.page_org.1);
++        let pin = self.core.pinned.filter(|(_, strip)| strip.contains(lx, ly));
+         for id in self.order.iter().rev() {
+             let Some(n) = self.core.get(*id) else { continue };
+             if !n.w.interactive() || !n.enabled { continue; }
++            if pin.is_some_and(|(pin, _)| !self.core.within(*id, pin)) { continue; }
+             if n.w.hit(lx, ly) { return if self.inert(*id) { None } else { Some(*id) }; }
+         }
+         None
+@@ -1660,8 +1745,10 @@
+     fn tip_node(&self, x: f32, y: f32) -> Option<Id> {
+         if !self.viewport.contains(x - self.shift, y) { return None; }
+         let (lx, ly) = (x - self.page_org.0, y - self.page_org.1);
++        let pin = self.core.pinned.filter(|(_, strip)| strip.contains(lx, ly));
+         for id in self.order.iter().rev() {
+             let Some(n) = self.core.get(*id) else { continue };
++            if pin.is_some_and(|(pin, _)| !self.core.within(*id, pin)) { continue; }
+             if n.tip.is_some() && n.w.rect().contains(lx, ly) { return if self.inert(*id) { None } else { Some(*id) }; }
+         }
+         None
 diff -ruN a/crates/fluent/src/app/steps.rs b/crates/fluent/src/app/steps.rs
---- a/crates/fluent/src/app/steps.rs	2027-01-02 09:21:02.238782316 +0000
+--- a/crates/fluent/src/app/steps.rs	2027-01-02 15:16:28.609060281 +0000
 +++ b/crates/fluent/src/app/steps.rs	2027-01-02 05:54:30.000000000 +0000
 @@ -13,6 +13,8 @@
  
@@ -572,7 +741,7 @@ diff -ruN a/crates/fluent/src/app/steps.rs b/crates/fluent/src/app/steps.rs
 +    }
 +}
 diff -ruN a/crates/fluent/src/app/table.rs b/crates/fluent/src/app/table.rs
---- a/crates/fluent/src/app/table.rs	2027-01-02 09:21:02.382546530 +0000
+--- a/crates/fluent/src/app/table.rs	2027-01-02 15:16:28.699093989 +0000
 +++ b/crates/fluent/src/app/table.rs	2027-01-01 13:50:54.000000000 +0000
 @@ -1139,6 +1139,65 @@
          (o.0 + b.x + 60.0, o.1 + b.y + 4.0 + (row as f32 + 0.5) * rh)
@@ -641,7 +810,7 @@ diff -ruN a/crates/fluent/src/app/table.rs b/crates/fluent/src/app/table.rs
      fn a_right_click_selects_the_row_and_offers_what_fits_it() {
          let (mut h, log) = harness(true);
 diff -ruN a/crates/fluent/src/app/title_bar.rs b/crates/fluent/src/app/title_bar.rs
---- a/crates/fluent/src/app/title_bar.rs	2027-01-02 09:21:02.239169737 +0000
+--- a/crates/fluent/src/app/title_bar.rs	2027-01-02 15:16:28.609314249 +0000
 +++ b/crates/fluent/src/app/title_bar.rs	2027-01-02 03:27:18.000000000 +0000
 @@ -198,7 +198,7 @@
          use crate::app::{AppCfg, PageDef, ThemeMode, TitleBarCfg};
@@ -653,8 +822,8 @@ diff -ruN a/crates/fluent/src/app/title_bar.rs b/crates/fluent/src/app/title_bar
              h.root.transparent = true;
              h.root.invalidate_all();
 diff -ruN a/crates/fluent/src/app/ui.rs b/crates/fluent/src/app/ui.rs
---- a/crates/fluent/src/app/ui.rs	2027-01-02 09:21:02.239297553 +0000
-+++ b/crates/fluent/src/app/ui.rs	2027-01-02 03:10:56.000000000 +0000
+--- a/crates/fluent/src/app/ui.rs	2027-01-02 15:16:28.609446122 +0000
++++ b/crates/fluent/src/app/ui.rs	2027-01-02 11:54:01.622199509 +0000
 @@ -110,6 +110,8 @@
      /// 固定宽度（DIP）
      pub fn width(self, w: f32) -> Self { self.lp(|l| l.w = Some(w)) }
@@ -673,7 +842,17 @@ diff -ruN a/crates/fluent/src/app/ui.rs b/crates/fluent/src/app/ui.rs
      pub fn set_title(&mut self, t: &str) { self.reqs.title = Some(t.to_string()); }
      pub fn quit(&mut self) { self.reqs.quit = true; }
      /// 改这一页的页面标题（导航栏右侧的大标题，默认是页面名；自动翻译）。每次构建都要调用，不调用就恢复默认
-@@ -259,6 +261,18 @@
+@@ -242,6 +244,9 @@
+     /// 竖排（间距 8）
+     #[track_caller]
+     pub fn column<R>(&mut self, f: impl FnOnce(&mut Ui<'a>) -> R) -> R { self.container(Cont::column(8.0), Deco::None, None, f) }
++    /// 滚动页面时停在最上面不动的一行（分类按钮一类），后面的内容从它下面过去。一页最多一个，放在内容的最前面（LetRecovery 补丁 0009）
++    #[track_caller]
++    pub fn pinned<R>(&mut self, f: impl FnOnce(&mut Ui<'a>) -> R) -> R { self.container(Cont::column(8.0), Deco::None, Some(Lp { fill: true, pin: true, ..Lp::default() }), f) }
+     #[track_caller]
+     pub fn column_gap<R>(&mut self, gap: f32, f: impl FnOnce(&mut Ui<'a>) -> R) -> R { self.container(Cont::column(gap), Deco::None, None, f) }
+     /// 网格：`ui.grid(&[Col::Auto, Col::Star(1.0)], |ui| { ... })`，子项按行依次填入
+@@ -259,6 +264,18 @@
          let c = Cont { kind: Kind::Grid(cols.to_vec()), gap, row_gap: 8.0, pad: [0.0; 4], align: Align::Start, justify: Align::Start };
          self.container(c, Deco::None, Some(Lp { fill: true, ..Lp::default() }), f)
      }
@@ -692,7 +871,7 @@ diff -ruN a/crates/fluent/src/app/ui.rs b/crates/fluent/src/app/ui.rs
      /// 卡片（圆角 8、内边距 16，占满宽度）
      #[track_caller]
      pub fn card<R>(&mut self, f: impl FnOnce(&mut Ui<'a>) -> R) -> R { self.container(Cont::column(12.0), Deco::Card, Some(Lp { fill: true, ..Lp::default() }), f) }
-@@ -358,6 +372,9 @@
+@@ -358,6 +375,9 @@
      /// 主按钮（强调色）
      #[track_caller]
      pub fn primary(&mut self, text: &str) -> Resp<'_, 'a, ButtonW> { let id = self.next_id(); let (w, ev, _) = self.widget(id, || ButtonW::new(text)); w.set_text(text); w.set_kind(BtnKind::Primary); Resp::new(self, id, ev) }
@@ -702,7 +881,7 @@ diff -ruN a/crates/fluent/src/app/ui.rs b/crates/fluent/src/app/ui.rs
      /// 超链接样式按钮
      #[track_caller]
      pub fn link(&mut self, text: &str) -> Resp<'_, 'a, LinkW> { let id = self.next_id(); let (w, ev, _) = self.widget(id, || LinkW::new(text)); if w.text != text { w.text = text.into(); } Resp::new(self, id, ev) }
-@@ -540,7 +557,9 @@
+@@ -540,7 +560,9 @@
          if *open && !showing && self.reqs.dialog.is_none() { self.reqs.dialog = Some((id, title.into(), String::new(), p.text.into(), s.text.into(), c.text.into(), def)); }
          if *open && showing { self.reqs.dialog_update = Some((id, title.into(), String::new(), p.text.into(), s.text.into(), c.text.into(), def)); }
          if !*open && showing { self.reqs.close_dialog = Some(id); }
@@ -714,8 +893,8 @@ diff -ruN a/crates/fluent/src/app/ui.rs b/crates/fluent/src/app/ui.rs
              let body = Id(mix(id.0, 0xD1A1_0B0D_C0DE));
              let mut mk = || -> Box<dyn Control> { Box::new(Panel::new(Deco::None)) };
 diff -ruN a/crates/fluent/src/app/widgets.rs b/crates/fluent/src/app/widgets.rs
---- a/crates/fluent/src/app/widgets.rs	2027-01-02 09:21:02.239463377 +0000
-+++ b/crates/fluent/src/app/widgets.rs	2027-01-02 03:13:32.000000000 +0000
+--- a/crates/fluent/src/app/widgets.rs	2027-01-02 15:16:28.609673700 +0000
++++ b/crates/fluent/src/app/widgets.rs	2027-01-02 11:55:38.117854499 +0000
 @@ -5,6 +5,7 @@
  use crate::ext::Control;
  use crate::gen::tokens;
@@ -755,7 +934,7 @@ diff -ruN a/crates/fluent/src/app/widgets.rs b/crates/fluent/src/app/widgets.rs
      }
      pub fn set_text(&mut self, t: &str) { if self.b.text != t { self.b.text = t.into(); } }
  }
-@@ -491,6 +505,120 @@
+@@ -491,6 +505,168 @@
          fresh.settle(0.5);
          assert!(h.back.data() == fresh.back.data(), "画面不是最新的");
      }
@@ -873,11 +1052,59 @@ diff -ruN a/crates/fluent/src/app/widgets.rs b/crates/fluent/src/app/widgets.rs
 +            assert!(!red(&mut h), "{theme:?}");
 +        }
 +    }
++    /// 停在顶上的一行（Ui::pinned）：滚动以后还在那里、点得到，被它盖住的点不到；滚下去再滚回来和原来一模一样
++    #[test]
++    fn a_pinned_row_stays_while_the_page_scrolls() {
++        use std::cell::Cell;
++        for scale in [1.0, 1.25] {
++            let hits = Rc::new((Cell::new(0), Cell::new(0)));
++            let seen = hits.clone();
++            let app = App::new("t").page("t", '\0', move |ui, _: &mut ()| {
++                ui.pinned(|ui| { if ui.danger("固定").clicked() { seen.0.set(seen.0.get() + 1); } });
++                for i in 0..60 { ui.keyed(i, |ui| { if ui.button("内容").width(300.0).clicked() { seen.1.set(seen.1.get() + 1); } }); }
++            });
++            let (cfg, build) = app.into_parts(());
++            let mut h = Headless::new(cfg, build, 900.0, 600.0, scale, Theme::Light, crate::text::Fonts::load(None));
++            h.settle(0.5);
++            let place = |h: &Headless| {
++                let first = h.root.core.nodes.values().filter(|n| n.w.as_any().is::<super::ButtonW>()).min_by_key(|n| n.order).unwrap();
++                let (o, r) = (h.root.page_org, first.w.rect());
++                (o.0 + r.x, o.1 + r.y + r.h * 0.5)
++            };
++            let image = |h: &Headless| { let (w, rows) = (h.back.width() as usize, h.back.height() as usize); let cut = (870.0 * scale) as usize; (0..rows).flat_map(|y| h.back.data()[y * w * 4..(y * w + cut) * 4].to_vec()).collect::<Vec<u8>>() };
++            let (before, start) = (image(&h), place(&h));
++            for _ in 0..9 { h.wheel(500.0, 400.0, -1.0); h.settle(0.3); }
++            assert!(h.root.scroll > 300.0, "{}", h.root.scroll);
++            let now = place(&h);
++            assert!(now.0 == start.0 && (now.1 - start.1).abs() < 0.6, "{start:?} {now:?}");
++            h.move_to(5.0, 595.0);
++            h.settle(0.5);
++            let colour = |h: &Headless, x: f32, y: f32| { let p = h.back.pixel((x * scale) as u32, (y * scale) as u32).unwrap().demultiply(); (p.red(), p.green(), p.blue()) };
++            let red = colour(&h, now.0 + 6.0, now.1);
++            assert!(red.0 > 150 && red.1 < 100, "{red:?}");
++            // 旁边被盖住的地方和页面空白处一个颜色
++            assert_eq!(colour(&h, now.0 + 200.0, now.1), colour(&h, now.0 + 500.0, now.1));
++            h.click(now.0 + 200.0, now.1);
++            assert_eq!((hits.0.get(), hits.1.get()), (0, 0));
++            h.click(now.0 + 10.0, now.1);
++            assert_eq!((hits.0.get(), hits.1.get()), (1, 0));
++            h.click(now.0 + 200.0, now.1 + 60.0);
++            assert_eq!(hits.1.get(), 1);
++            for _ in 0..20 { h.wheel(500.0, 400.0, 1.0); h.settle(0.2); }
++            h.move_to(5.0, 595.0);
++            h.key(0x1B);
++            h.settle(3.0);
++            assert_eq!(h.root.scroll, 0.0);
++            let after = image(&h);
++            let differ = before.iter().zip(&after).filter(|(a, b)| a.abs_diff(**b) > 1).count();
++            assert!(differ < 400, "{scale}: {differ}");
++        }
++    }
      /// 刚变成可用就卡了一下：对话框里的、页面上的按钮都不能停在灰色上
      #[test]
      fn a_slow_frame_does_not_leave_the_old_colour() {
 diff -ruN a/crates/fluent/src/app/win.rs b/crates/fluent/src/app/win.rs
---- a/crates/fluent/src/app/win.rs	2027-01-02 09:21:02.239670353 +0000
+--- a/crates/fluent/src/app/win.rs	2027-01-02 15:16:28.609878732 +0000
 +++ b/crates/fluent/src/app/win.rs	2027-01-02 08:20:32.593223592 +0000
 @@ -18,7 +18,7 @@
  use crate::text::Fonts;
@@ -1279,7 +1506,7 @@ diff -ruN a/crates/fluent/src/app/win.rs b/crates/fluent/src/app/win.rs
          // 没显示出来的帧：0.25 秒后重试，一直被挡住就逐渐放慢到 2 秒一次
          a.retry = match a.gpu.as_ref() { Some(g) if g.need_present => (a.now() + a.retry.1, (a.retry.1 * 2.0).min(2.0)), _ => (f64::INFINITY, 0.25) };
 diff -ruN a/crates/fluent/src/app/window.rs b/crates/fluent/src/app/window.rs
---- a/crates/fluent/src/app/window.rs	2027-01-02 09:21:02.239960565 +0000
+--- a/crates/fluent/src/app/window.rs	2027-01-02 15:16:28.610132319 +0000
 +++ b/crates/fluent/src/app/window.rs	2027-01-02 08:20:49.287467841 +0000
 @@ -17,6 +17,8 @@
  pub struct WindowCfg {
@@ -1315,8 +1542,27 @@ diff -ruN a/crates/fluent/src/app/window.rs b/crates/fluent/src/app/window.rs
          r
      }
      /// 跟随主窗口的主题与强调色
+diff -ruN a/crates/fluent/src/canvas.rs b/crates/fluent/src/canvas.rs
+--- a/crates/fluent/src/canvas.rs	2027-01-02 15:16:28.610216198 +0000
++++ b/crates/fluent/src/canvas.rs	2027-01-02 11:54:01.621788349 +0000
+@@ -54,6 +54,15 @@
+     }
+     pub fn xf(&self) -> Transform { Transform::from_row(self.scale, 0.0, 0.0, self.scale, -self.off.0, -self.off.1) }
+     pub fn clear(&mut self, argb: u32) { self.pm.fill(color(argb)); }
++    /// 把一块（DIP）擦成完全透明（LetRecovery 补丁 0009）
++    pub fn erase(&mut self, r: Rect) {
++        let (w, h, s, off) = (self.pm.width() as i32, self.pm.height() as i32, self.scale, self.off);
++        let px = |v: f32, off: f32, most: i32| ((v * s - off).round() as i32).clamp(0, most);
++        let (x0, x1) = (px(r.x, off.0, w), px(r.right(), off.0, w));
++        let (y0, y1) = (px(r.y, off.1, h), px(r.bottom(), off.1, h));
++        let data = self.pm.data_mut();
++        for y in y0..y1 { data[((y * w + x0) * 4) as usize..((y * w + x1.max(x0)) * 4) as usize].fill(0); }
++    }
+     /// 合成一个离屏层：以层中心为原点缩放（RenderTransformOrigin 0.5,0.5），带整体不透明度。x/y 为层左上角像素坐标。
+     pub fn composite(&mut self, src: &Canvas, x: f32, y: f32, scale: f32, opacity: f32) {
+         let (w, h) = (src.pm.width() as f32, src.pm.height() as f32);
 diff -ruN a/crates/fluent/src/controls.rs b/crates/fluent/src/controls.rs
---- a/crates/fluent/src/controls.rs	2027-01-02 09:21:02.240087746 +0000
+--- a/crates/fluent/src/controls.rs	2027-01-02 15:16:28.610314035 +0000
 +++ b/crates/fluent/src/controls.rs	2027-01-02 03:04:14.000000000 +0000
 @@ -192,7 +192,8 @@
          let bx = Self::box_size(cx);
@@ -1329,7 +1575,7 @@ diff -ruN a/crates/fluent/src/controls.rs b/crates/fluent/src/controls.rs
          self.sh = Some((sh, fs));
          (lr(w, s), lr(h, s))
 diff -ruN a/crates/fluent/src/dialog.rs b/crates/fluent/src/dialog.rs
---- a/crates/fluent/src/dialog.rs	2027-01-02 09:21:02.382800861 +0000
+--- a/crates/fluent/src/dialog.rs	2027-01-02 15:16:28.699365076 +0000
 +++ b/crates/fluent/src/dialog.rs	2027-01-02 08:08:22.636463583 +0000
 @@ -50,6 +50,8 @@
  /// 1=Primary 2=Secondary 3=Close；0=无（Esc）
@@ -1414,7 +1660,7 @@ diff -ruN a/crates/fluent/src/dialog.rs b/crates/fluent/src/dialog.rs
 +    }
 +}
 diff -ruN a/crates/fluent/src/gen/icons.rs b/crates/fluent/src/gen/icons.rs
---- a/crates/fluent/src/gen/icons.rs	2027-01-02 09:21:02.241171875 +0000
+--- a/crates/fluent/src/gen/icons.rs	2027-01-02 15:16:28.611322412 +0000
 +++ b/crates/fluent/src/gen/icons.rs	2027-01-02 02:53:16.000000000 +0000
 @@ -1,352 +1,13 @@
 -// 自动生成（tools/build_icons.py）—— 请勿手改。
@@ -1777,7 +2023,7 @@ diff -ruN a/crates/fluent/src/gen/icons.rs b/crates/fluent/src/gen/icons.rs
  /// SymbolIcon：Symbol 枚举值 → 实际取用的字形码位（CSymbolIcon::ConvertSymbolValueToGlyph，dxaml/xcp/core/core/elements/icon.cpp:461 起，197 项；表外的值原样使用）。
  pub fn symbol_glyph(sym: char) -> char {
 diff -ruN a/crates/fluent/src/gen/icons_ext.rs b/crates/fluent/src/gen/icons_ext.rs
---- a/crates/fluent/src/gen/icons_ext.rs	2027-01-02 09:21:02.243619708 +0000
+--- a/crates/fluent/src/gen/icons_ext.rs	2027-01-02 15:16:28.613296823 +0000
 +++ b/crates/fluent/src/gen/icons_ext.rs	2027-01-02 05:17:20.000000000 +0000
 @@ -1,381 +1,127 @@
 -// 自动生成（next-ui/tools/gen_icons.py）—— 请勿手改。LetRecovery 补丁 0005。
@@ -2284,7 +2530,7 @@ diff -ruN a/crates/fluent/src/gen/icons_ext.rs b/crates/fluent/src/gen/icons_ext
 +    Icon { segoe: '\u{f78d}', file: "F78D.svg", size: 2048.0, paths: &[IconPath { evenodd: false, figs: &[Fig { start: [0.0, 1109.0], closed: true, segs: &[Seg::Cubic([0.0, 1101.7, 1.0, 1094.3, 3.0, 1087.0]), Seg::Cubic([23.0, 1011.7, 51.5, 940.8, 88.5, 874.5]), Seg::Cubic([125.5, 808.2, 169.2, 747.3, 219.5, 692.0]), Seg::Cubic([269.8, 636.7, 325.5, 587.3, 386.5, 544.0]), Seg::Cubic([447.5, 500.7, 512.5, 463.8, 581.5, 433.5]), Seg::Cubic([650.5, 403.2, 722.3, 380.2, 797.0, 364.5]), Seg::Cubic([871.7, 348.8, 947.3, 341.0, 1024.0, 341.0]), Seg::Cubic([1100.0, 341.0, 1175.2, 348.8, 1249.5, 364.5]), Seg::Cubic([1323.8, 380.2, 1395.5, 403.0, 1464.5, 433.0]), Seg::Cubic([1533.5, 463.0, 1598.8, 499.8, 1660.5, 543.5]), Seg::Cubic([1722.2, 587.2, 1778.2, 636.5, 1828.5, 691.5]), Seg::Cubic([1878.8, 746.5, 1922.5, 807.0, 1959.5, 873.0]), Seg::Cubic([1996.5, 939.0, 2025.0, 1009.7, 2045.0, 1085.0]), Seg::Cubic([2047.0, 1092.3, 2048.0, 1100.0, 2048.0, 1108.0]), Seg::Cubic([2048.0, 1132.0, 2039.8, 1152.2, 2023.5, 1168.5]), Seg::Cubic([2007.2, 1184.8, 1987.0, 1193.0, 1963.0, 1193.0]), Seg::Cubic([1943.0, 1193.0, 1925.8, 1187.3, 1911.5, 1176.0]), Seg::Cubic([1897.2, 1164.7, 1886.7, 1149.7, 1880.0, 1131.0]), Seg::Cubic([1874.0, 1112.3, 1868.2, 1095.0, 1862.5, 1079.0]), Seg::Cubic([1856.8, 1063.0, 1851.0, 1047.2, 1845.0, 1031.5]), Seg::Cubic([1839.0, 1015.8, 1832.3, 1000.3, 1825.0, 985.0]), Seg::Cubic([1817.7, 969.7, 1808.7, 953.3, 1798.0, 936.0]), Seg::Cubic([1758.7, 870.0, 1711.2, 810.8, 1655.5, 758.5]), Seg::Cubic([1599.8, 706.2, 1538.7, 661.8, 1472.0, 625.5]), Seg::Cubic([1405.3, 589.2, 1334.8, 561.2, 1260.5, 541.5]), Seg::Cubic([1186.2, 521.8, 1111.0, 512.0, 1035.0, 512.0]), Seg::Line([1013.0, 512.0]), Seg::Cubic([937.0, 512.0, 861.8, 521.8, 787.5, 541.5]), Seg::Cubic([713.2, 561.2, 642.7, 589.3, 576.0, 626.0]), Seg::Cubic([509.3, 662.7, 448.0, 707.2, 392.0, 759.5]), Seg::Cubic([336.0, 811.8, 288.7, 871.0, 250.0, 937.0]), Seg::Cubic([239.3, 954.3, 230.3, 970.8, 223.0, 986.5]), Seg::Cubic([215.7, 1002.2, 209.0, 1017.7, 203.0, 1033.0]), Seg::Cubic([197.0, 1048.3, 191.2, 1064.0, 185.5, 1080.0]), Seg::Cubic([179.8, 1096.0, 174.0, 1113.3, 168.0, 1132.0]), Seg::Cubic([161.3, 1150.7, 151.0, 1165.8, 137.0, 1177.5]), Seg::Cubic([123.0, 1189.2, 105.7, 1195.0, 85.0, 1195.0]), Seg::Cubic([73.7, 1195.0, 62.8, 1192.7, 52.5, 1188.0]), Seg::Cubic([42.2, 1183.3, 33.2, 1177.2, 25.5, 1169.5]), Seg::Cubic([17.8, 1161.8, 11.7, 1152.8, 7.0, 1142.5]), Seg::Cubic([2.3, 1132.2, 0.0, 1121.0, 0.0, 1109.0])] }, Fig { start: [512.0, 1195.0], closed: true, segs: &[Seg::Line([512.0, 1185.0]), Seg::Cubic([512.0, 1115.7, 525.8, 1050.5, 553.5, 989.5]), Seg::Cubic([581.2, 928.5, 618.5, 875.3, 665.5, 830.0]), Seg::Cubic([712.5, 784.7, 766.8, 748.8, 828.5, 722.5]), Seg::Cubic([890.2, 696.2, 955.3, 683.0, 1024.0, 683.0]), Seg::Cubic([1094.7, 683.0, 1161.2, 696.3, 1223.5, 723.0]), Seg::Cubic([1285.8, 749.7, 1340.2, 786.2, 1386.5, 832.5]), Seg::Cubic([1432.8, 878.8, 1469.3, 933.2, 1496.0, 995.5]), Seg::Cubic([1522.7, 1057.8, 1536.0, 1124.3, 1536.0, 1195.0]), Seg::Cubic([1536.0, 1265.7, 1522.7, 1332.2, 1496.0, 1394.5]), Seg::Cubic([1469.3, 1456.8, 1432.8, 1511.2, 1386.5, 1557.5]), Seg::Cubic([1340.2, 1603.8, 1285.8, 1640.3, 1223.5, 1667.0]), Seg::Cubic([1161.2, 1693.7, 1094.7, 1707.0, 1024.0, 1707.0]), Seg::Cubic([953.3, 1707.0, 886.8, 1693.7, 824.5, 1667.0]), Seg::Cubic([762.2, 1640.3, 707.8, 1603.8, 661.5, 1557.5]), Seg::Cubic([615.2, 1511.2, 578.7, 1456.8, 552.0, 1394.5]), Seg::Cubic([525.3, 1332.2, 512.0, 1265.7, 512.0, 1195.0])] }, Fig { start: [1365.0, 1195.0], closed: true, segs: &[Seg::Line([1365.0, 1188.0]), Seg::Cubic([1365.0, 1142.0, 1355.8, 1098.7, 1337.5, 1058.0]), Seg::Cubic([1319.2, 1017.3, 1294.3, 981.8, 1263.0, 951.5]), Seg::Cubic([1231.7, 921.2, 1195.3, 897.2, 1154.0, 879.5]), Seg::Cubic([1112.7, 861.8, 1069.3, 853.0, 1024.0, 853.0]), Seg::Cubic([976.7, 853.0, 932.3, 862.0, 891.0, 880.0]), Seg::Cubic([849.7, 898.0, 813.7, 922.5, 783.0, 953.5]), Seg::Cubic([752.3, 984.5, 728.0, 1020.8, 710.0, 1062.5]), Seg::Cubic([692.0, 1104.2, 683.0, 1148.3, 683.0, 1195.0]), Seg::Cubic([683.0, 1242.3, 692.0, 1286.7, 710.0, 1328.0]), Seg::Cubic([728.0, 1369.3, 752.3, 1405.3, 783.0, 1436.0]), Seg::Cubic([813.7, 1466.7, 849.7, 1491.0, 891.0, 1509.0]), Seg::Cubic([932.3, 1527.0, 976.7, 1536.0, 1024.0, 1536.0]), Seg::Cubic([1070.7, 1536.0, 1114.8, 1527.0, 1156.5, 1509.0]), Seg::Cubic([1198.2, 1491.0, 1234.3, 1466.7, 1265.0, 1436.0]), Seg::Cubic([1295.7, 1405.3, 1320.0, 1369.3, 1338.0, 1328.0]), Seg::Cubic([1356.0, 1286.7, 1365.0, 1242.3, 1365.0, 1195.0])] }] }] },
  ];
 diff -ruN a/crates/fluent/src/nav.rs b/crates/fluent/src/nav.rs
---- a/crates/fluent/src/nav.rs	2027-01-02 09:21:02.244140948 +0000
+--- a/crates/fluent/src/nav.rs	2027-01-02 15:16:28.613782042 +0000
 +++ b/crates/fluent/src/nav.rs	2027-01-02 03:32:14.000000000 +0000
 @@ -265,12 +265,6 @@
          lr_thick(res_thick(cx, if self.minimal() { "NavigationViewMinimalContentGridBorderThickness" } else { "NavigationViewContentGridBorderThickness" }), cx.scale)
@@ -2322,7 +2568,7 @@ diff -ruN a/crates/fluent/src/nav.rs b/crates/fluent/src/nav.rs
      fn item_font(&self, cx: &Ctx) -> (f32, u16) {
          (cx.res.v_num(ev(cx, NVI, setter(NVI, "FontSize"))).unwrap_or(0.0), weight_of(cx.res.v_str(ev(cx, NVI, setter(NVI, "FontWeight")))))
 diff -ruN a/crates/fluent/src/text.rs b/crates/fluent/src/text.rs
---- a/crates/fluent/src/text.rs	2027-01-02 09:21:02.244425140 +0000
+--- a/crates/fluent/src/text.rs	2027-01-02 15:16:28.613964156 +0000
 +++ b/crates/fluent/src/text.rs	2027-01-02 05:18:30.000000000 +0000
 @@ -1,6 +1,6 @@
  //! 文本与图标：字体只按文件路径读取（不读注册表、不用 Shell/用户目录）；rustybuzz 塑形；tiny-skia 光栅（基线对齐物理像素）。
@@ -2370,7 +2616,7 @@ diff -ruN a/crates/fluent/src/text.rs b/crates/fluent/src/text.rs
                  };
                  let te = trim(st, e);
 diff -ruN a/assets/icons/LICENSE-FluentSystemIcons.txt b/assets/icons/LICENSE-FluentSystemIcons.txt
---- a/assets/icons/LICENSE-FluentSystemIcons.txt	2027-01-02 09:21:02.237718294 +0000
+--- a/assets/icons/LICENSE-FluentSystemIcons.txt	2027-01-02 15:16:28.608056525 +0000
 +++ b/assets/icons/LICENSE-FluentSystemIcons.txt	1970-01-01 00:00:00.000000000 +0000
 @@ -1,21 +0,0 @@
 -MIT License
@@ -2420,7 +2666,7 @@ diff -ruN a/assets/icons/LICENSE-LRICONS.txt b/assets/icons/LICENSE-LRICONS.txt
 +- A metadata element with id="license"
 +
 +No permission, registration, attribution, or additional agreement is required.
---- a/README.md	2027-01-02 09:21:02.237521152 +0000
+--- a/README.md	2027-01-02 15:16:28.607879688 +0000
 +++ b/README.md	2027-01-02 05:18:30.000000000 +0000
 @@ -14,12 +14,11 @@
  三级，按顺序取第一个可用：
@@ -2448,7 +2694,7 @@ diff -ruN a/assets/icons/LICENSE-LRICONS.txt b/assets/icons/LICENSE-LRICONS.txt
  - Selawik（SIL OFL 1.1）：无 Segoe UI 时的字体回退。
  
  ## 许可证
---- a/THIRD_PARTY_NOTICES.md	2027-01-02 09:21:02.237616378 +0000
+--- a/THIRD_PARTY_NOTICES.md	2027-01-02 15:16:28.607963348 +0000
 +++ b/THIRD_PARTY_NOTICES.md	2027-01-02 05:17:58.000000000 +0000
 @@ -9,7 +9,7 @@
  | microsoft-ui-xaml @ 1ca29b7d | 样式、动画数值与 AnimatedVisual 几何（tools/ 生成到 crates/fluent/src/gen/） | MIT | upstream/licenses/LICENSE-microsoft-ui-xaml.txt |

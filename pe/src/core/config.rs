@@ -1029,8 +1029,7 @@ pub struct InstallConfig {
     /// The serialized legacy field name is retained for handoff compatibility.
     pub disable_windows_update: bool,
     /// Windows Security UI is distinct from the preserved Security Health/Firewall services.
-    /// Remove the Defender Antivirus engine and exactly target the Windows Security UI AppX;
-    /// SecurityHealthService, wscsvc, mpssvc, and firewall services remain preserved.
+    /// 移除 Defender 杀毒引擎和“Windows 安全中心”（见 `lr_core::defender_removal`）；wscsvc 和防火墙留着
     pub disable_windows_defender: bool,
     /// 禁用系统保留空间
     pub disable_reserved_storage: bool,
@@ -1039,8 +1038,7 @@ pub struct InstallConfig {
     /// 禁用自动设备加密
     pub disable_device_encryption: bool,
     /// 精确删除受支持清单中的预配 AppX；已确认 Win10/11 且使用内置 unattend 时还会调用
-    /// Windows 11 还会在默认用户首次生成前关闭推荐和预装内容投递；Outlook 与 OneDrive
-    ///（AppX/Win32）明确保留。旧 RemoveUWPApps=true 也收窄为同一语义。
+    /// Windows 11 还会在默认用户首次生成前关闭推荐和预装内容投递；OneDrive 留着。旧 RemoveUWPApps=true 也收窄为同一语义。
     pub remove_uwp_apps: bool,
     /// 导入磁盘控制器驱动
     pub import_storage_controller_drivers: bool,

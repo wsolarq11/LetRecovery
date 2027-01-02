@@ -11,6 +11,7 @@
 //! 后续计划收纳：镜像元数据类型 + XML 解析、wimlib FFI 封装等
 //! （见仓库 TESTING.md）。
 
+pub mod app_cleanup;
 pub mod apply_capacity;
 pub mod auto_install;
 pub mod backup_atomic_publish;
@@ -96,6 +97,8 @@ pub mod unattend_account;
 pub mod unattend_command;
 pub mod update_manifest;
 pub mod usb_media;
+#[cfg(windows)]
+pub mod volume_snapshot;
 pub mod wim_engine;
 pub mod wim_merge;
 pub mod wimgapi;

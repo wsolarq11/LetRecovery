@@ -1079,6 +1079,8 @@ jobs:
           echo "Released $TAG with LetRecovery.7z and LetRecovery-Setup-x64.exe (prerelease: ${PRE:-no})"
 
       - name: Checkout website repository
+        # A test build from another branch must not change the version shown on the website.
+        if: ${{ (inputs.branch || github.ref_name) == 'main' }}
         uses: actions/checkout@v4
         with:
           repository: NORMAL-EX/letrecovery-website
@@ -1088,6 +1090,7 @@ jobs:
           token: ${{ secrets.RELEASE_PAT }}
 
       - name: Update released website version
+        if: ${{ (inputs.branch || github.ref_name) == 'main' }}
         shell: pwsh
         env:
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}

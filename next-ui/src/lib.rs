@@ -29,6 +29,7 @@ mod notice_script;
 /// 能看懂的公告脚本版本；公告里写了更高的就不显示
 pub use letscript::VERSION as SCRIPT_VERSION;
 pub mod pe_view;
+pub mod pick_card;
 pub mod platform;
 pub mod setup_view;
 pub mod snow;

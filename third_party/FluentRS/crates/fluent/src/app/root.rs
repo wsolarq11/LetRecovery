@@ -50,6 +50,8 @@ struct Toast { ib: crate::infobar::InfoBar, sev: Severity, lid: u32, t0: f64, un
 const BAR_OPENS: f64 = 0.22;
 const BAR_CLOSES: f64 = 0.16;
 const BAR_GAP: f32 = -6.0;
+/// 停在顶上的那一行（Ui::pinned）和下面滚动的内容之间留的空
+const PIN_GAP: f32 = 8.0;
 #[derive(Default)]
 struct Touch { active: bool, start: (f32, f32), last: (f32, f32), t0: f64, mode: u8, target: Option<Id>, samples: Vec<(f64, f32, f32)>, long: bool, pan_node: Option<Id> }
 struct Kinetic { vx: f32, vy: f32, t: f64, node: Option<Id> }
@@ -82,6 +84,8 @@ pub struct Root {
     smooth: Option<(f32, f32, f64)>,
     kinetic: Option<Kinetic>,
     pub page_org: (f32, f32),
+    /// 滚动时停在顶上的那一行，和它没有滚动时的位置（Ui::pinned）
+    pin: Option<(Id, Rect)>,
     vbar: ScrollBar,
     under: Canvas,
     over: Canvas,
@@ -204,7 +208,7 @@ impl Root {
             core: Core::new(), build, title: cfg.title, pages: cfg.pages, footer: cfg.footer, nav, page: 0,
             theme_mode: cfg.theme, system_theme, palette, transparent, seamless, need_build: true, need_layout: true, i18n_gen: 0,
             win: (1.0, 1.0), px: (1, 1), scale: 1.0, viewport: Rect::default(), extent: (0.0, 0.0), scroll: 0.0, shift: 0.0, smooth: None, kinetic: None,
-            page_org: (0.0, 0.0), vbar: ScrollBar::new(true), under: Canvas::new(1, 1, 1.0), over: Canvas::new(1, 1, 1.0), page_cv: Canvas::new(1, 1, 1.0),
+            page_org: (0.0, 0.0), pin: None, vbar: ScrollBar::new(true), under: Canvas::new(1, 1, 1.0), over: Canvas::new(1, 1, 1.0), page_cv: Canvas::new(1, 1, 1.0),
             page_top: 0.0, page_band: (0.0, 0.0), page_valid: false, last_layout_w: -1.0, stretched_h: None, prev: FxMap::default(), prev_nav: None, under_px: (0, 0), prev_under_static: 0, prev_bar: 0, uo_full: true, over_map: (true, 0, 0, 0), order: Vec::new(),
             hover: None, capture: None, focus: None, kbd: false, nav_cap: false, bar_cap: false, pops: FxMap::default(), shadows: FxMap::default(), shadow_next: 1, shadow_scale: 0.0,
             tip: Tip { node: None, since: 0.0, text: String::new(), anchor: Rect::default(), at: (0.0, 0.0), shown: None, hide: None, cv: None, key: 0, panel: Rect::default(), touch: false },
@@ -548,6 +552,7 @@ impl Root {
         }
         self.core.arrange(root, Rect::new(0.0, 0.0, w, h), cx);
         self.extent = (w, h);
+        self.pin = self.order.iter().find_map(|id| self.core.get(*id).filter(|n| n.lp.pin).map(|n| (*id, n.w.rect())));
         // 高度跟着内容走的子窗口：内容高度变了，让主窗口再构建一次把窗口改成这么高
         if self.fits && (h - self.fit_h).abs() > 0.5 { self.fit_h = h; self.need_build = true; }
         self.last_layout_w = w;
@@ -633,11 +638,25 @@ impl Root {
         let s = cx.scale;
         self.scroll = lr(self.scroll.clamp(0.0, self.max_scroll()), s);
         self.page_org = (lr(self.viewport.x + self.shift, s), lr(self.viewport.y - self.scroll, s));
+        self.place_pin(cx);
         let size = cx.res.num("ScrollBarSize").unwrap_or(12.0);
         let vp = self.viewport;
         self.vbar.visible = self.extent.1 > vp.h + 0.5;
         self.vbar.viewport = vp.h; self.vbar.extent = self.extent.1; self.vbar.offset = self.scroll;
         self.vbar.rect = Rect::new(vp.right() - size, vp.y, size, vp.h);
+    }
+    /// 停在顶上的那一行（Ui::pinned）：滚动多少就往下挪多少，看起来一点没动；它和它上面的空白每次都重画（LetRecovery 补丁 0009）
+    fn place_pin(&mut self, cx: &Ctx) {
+        let mut strip = None;
+        if let Some((id, home)) = self.pin {
+            let y = home.y + self.scroll;
+            if self.scroll > 0.0 { strip = Some((id, Rect::new(0.0, self.scroll, self.extent.0, home.bottom() + PIN_GAP))); }
+            if self.core.get(id).is_some_and(|n| (n.w.rect().y - y).abs() > 0.01) { self.core.arrange(id, Rect::new(home.x, y, home.w, home.h), cx); }
+        }
+        if strip != self.core.pinned {
+            for (_, r) in [strip, self.core.pinned].into_iter().flatten() { self.core.removed.push(r); }
+            self.core.pinned = strip;
+        }
     }
     fn scroll_by(&mut self, dy: f32, now: f64) {
         let base = self.smooth.map(|s| s.1).unwrap_or(self.scroll);
@@ -650,9 +669,10 @@ impl Root {
     fn scroll_into_view(&mut self, id: Id, now: f64) {
         let Some(n) = self.core.get(id) else { return };
         let r = n.w.rect();
+        // 停在顶上的那一行一直看得见；别的不能滚到它下面去
+        let m = match self.pin { Some((pin, _)) if self.core.within(id, pin) => return, Some((_, home)) => 12.0 + home.bottom() + PIN_GAP, None => 12.0 };
         let (top, bottom) = (self.scroll, self.scroll + self.viewport.h);
-        let m = 12.0;
-        let to = if r.y - m < top { r.y - m } else if r.bottom() + m > bottom { r.bottom() + m - self.viewport.h } else { return };
+        let to = if r.y - m < top { r.y - m } else if r.bottom() + 12.0 > bottom { r.bottom() + 12.0 - self.viewport.h } else { return };
         let to = to.clamp(0.0, self.max_scroll());
         self.smooth = Some((self.scroll, to, now));
     }
@@ -760,11 +780,14 @@ impl Root {
             self.sub_lids.clear();
             let (po, sub) = (self.page_org, &mut self.sub_lids);
             let inert = &self.inert_ids;
+            // 动画中的内容也要从停在顶上的那一行下面过去
+            let below = self.core.pinned.map(|(pin, strip)| (pin, ((v.y + strip.h) * s).round()));
             for id in &self.order {
                 // 子树层里的控件：它们的合成层已贴进子树层
                 if !inert.is_empty() && inert.contains_key(id) { continue; }
+                if self.core.get(*id).is_none_or(|n| n.w.comp_layers().is_empty()) { continue; }
+                let roof = match below { Some((pin, y)) if !self.core.within(*id, pin) => y, _ => clip[1] };
                 let Some(n) = self.core.nodes.get_mut(id) else { continue };
-                if n.w.comp_layers().is_empty() { continue; }
                 let ops: Vec<f32> = (0..n.w.comp_layers().len()).map(|k| n.w.layer_opacity(k, cx.now)).collect();
                 for (k, l) in n.w.comp_layers_mut().iter_mut().enumerate() {
                     if l.parts.is_empty() { l.dirty.clear(); continue; }
@@ -772,7 +795,7 @@ impl Root {
                     let lid = SUB_LAYER | ((mix(id.0, k as u64) as u32) & 0x0FFF_FFFF);
                     sub.insert(lid, (*id, k));
                     for r in l.dirty.drain(..) { out.dirty.push((LayerId::Pop(lid), r)); }
-                    let c = [((po.0 + l.clip.x) * s).round().max(clip[0]), ((po.1 + l.clip.y) * s).round().max(clip[1]), ((po.0 + l.clip.right()) * s).round().min(clip[2]), ((po.1 + l.clip.bottom()) * s).round().min(clip[3])];
+                    let c = [((po.0 + l.clip.x) * s).round().max(clip[0]), ((po.1 + l.clip.y) * s).round().max(roof), ((po.0 + l.clip.right()) * s).round().min(clip[2]), ((po.1 + l.clip.bottom()) * s).round().min(clip[3])];
                     if c[2] <= c[0] || c[3] <= c[1] { continue; }
                     let (ax, ay) = (((po.0 + l.anchor.0) * s).round(), ((po.1 + l.anchor.1) * s).round());
                     for (src, off) in &l.parts {
@@ -929,7 +952,7 @@ impl Root {
             let mut sc = Canvas::new(w, h, s);
             sc.off = (r[0] as f32, r[1] as f32 + top_px);
             let reg = Rect::new(r[0] as f32 / s, self.page_top + r[1] as f32 / s, w as f32 / s, h as f32 / s);
-            self.core.paint(root, &mut sc, cx, reg);
+            self.core.paint_page(root, &mut sc, cx, reg);
             crate::canvas::xfer(&sc.pm, 0, 0, &mut self.page_cv.pm, r[0], r[1], w as i32, h as i32, false);
             self.stats.page_px += (w * h) as u64;
             out.dirty.push((LayerId::Page, r));
@@ -946,7 +969,7 @@ impl Root {
             let mut sc = Canvas::new(w, ph, s);
             sc.off = (0.0, py0 as f32 + top_px);
             let reg = Rect::new(0.0, self.page_top + py0 as f32 / s, w as f32 / s, ph as f32 / s);
-            self.core.paint(root, &mut sc, cx, reg);
+            self.core.paint_page(root, &mut sc, cx, reg);
             crate::canvas::xfer(&sc.pm, 0, y0 - py0, &mut self.page_cv.pm, 0, y0, w as i32, y1 - y0, false);
             self.stats.page_px += (w * ph) as u64;
             out.dirty.push((LayerId::Page, [0, y0, w as i32, y1]));
@@ -1709,9 +1732,11 @@ impl Root {
     fn hit(&self, x: f32, y: f32) -> Option<Id> {
         if !self.viewport.contains(x - self.shift, y) { return None; }
         let (lx, ly) = (x - self.page_org.0, y - self.page_org.1);
+        let pin = self.core.pinned.filter(|(_, strip)| strip.contains(lx, ly));
         for id in self.order.iter().rev() {
             let Some(n) = self.core.get(*id) else { continue };
             if !n.w.interactive() || !n.enabled { continue; }
+            if pin.is_some_and(|(pin, _)| !self.core.within(*id, pin)) { continue; }
             if n.w.hit(lx, ly) { return if self.inert(*id) { None } else { Some(*id) }; }
         }
         None
@@ -1720,8 +1745,10 @@ impl Root {
     fn tip_node(&self, x: f32, y: f32) -> Option<Id> {
         if !self.viewport.contains(x - self.shift, y) { return None; }
         let (lx, ly) = (x - self.page_org.0, y - self.page_org.1);
+        let pin = self.core.pinned.filter(|(_, strip)| strip.contains(lx, ly));
         for id in self.order.iter().rev() {
             let Some(n) = self.core.get(*id) else { continue };
+            if pin.is_some_and(|(pin, _)| !self.core.within(*id, pin)) { continue; }
             if n.tip.is_some() && n.w.rect().contains(lx, ly) { return if self.inert(*id) { None } else { Some(*id) }; }
         }
         None

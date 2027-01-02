@@ -1,10 +1,12 @@
 // LetRecovery © 2026-present LetRecovery Team (Cloud-PE Dev.)。许可证：Apache 2.0 加附加条款，见 LICENSE。
-//! Offline removal boundary for the Microsoft Defender Antivirus engine.
+//! 离线移除 Microsoft Defender 杀毒引擎和“Windows 安全中心”。用户在高级选项里自己选的，默认不开。
 //!
-//! This module deliberately does not touch the Windows Security UI package, Firewall,
-//! SmartScreen, UAC, VBS, System Guard, Web Threat Defense, Pluton, or Microsoft Defender for
-//! Endpoint. The UI package is handled separately by `crate::sec_health_ui`; health/firewall
-//! services remain outside both removal boundaries.
+//! 两样要一起去掉：只删引擎和界面的话，托盘图标和它的服务还在，点一下就弹“获取打开此 windowsdefender 链接的应用”。
+//! 界面（AppX 包）由 `crate::sec_health_ui` 移除；这里管服务、程序、计划任务、自动启动、设置页的入口和右键菜单，并关闭
+//! SmartScreen（管它的界面已经没有了）。
+//!
+//! 不动防火墙、安全中心服务（`wscsvc`，别的杀毒软件要向它登记）、UAC、VBS、System Guard、Pluton 和企业版的
+//! Defender for Endpoint。
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -15,8 +17,11 @@ use anyhow::{Context, Result};
 use crate::registry::OfflineRegistry;
 use crate::scoped_temp_file::{pin_existing_directory_ancestors, PinnedDirectoryAncestors};
 
-const ENGINE_SERVICES: [&str; 8] = [
+const ENGINE_SERVICES: [&str; 10] = [
     "WinDefend",
+    "MDCoreSvc",
+    // 托盘图标和通知的服务
+    "SecurityHealthService",
     "WdBoot",
     "WdFilter",
     "WdNisDrv",
@@ -27,8 +32,7 @@ const ENGINE_SERVICES: [&str; 8] = [
 ];
 
 #[cfg(test)]
-const PRESERVED_SECURITY_SERVICES: [&str; 8] = [
-    "SecurityHealthService",
+const PRESERVED_SECURITY_SERVICES: [&str; 7] = [
     "wscsvc",
     "mpssvc",
     "SgrmAgent",
@@ -38,13 +42,32 @@ const PRESERVED_SECURITY_SERVICES: [&str; 8] = [
     "Sense",
 ];
 
-const ENGINE_DIRECTORIES: [&str; 5] = [
+const ENGINE_DIRECTORIES: [&str; 7] = [
     "ProgramData\\Microsoft\\Windows Defender",
     "Program Files\\Windows Defender",
     "Program Files (x86)\\Windows Defender",
     "Windows\\System32\\drivers\\wd",
     "Windows\\System32\\Tasks\\Microsoft\\Windows\\Windows Defender",
+    // 安全中心自己更新以后，新版放在这里
+    "Windows\\System32\\SecurityHealth",
+    "ProgramData\\Microsoft\\Windows Security Health",
 ];
+
+/// “Windows 安全中心”的程序，都在 System32 里。`SecurityCenterBroker*.dll` 是 wscsvc 用的，留着
+const SECURITY_CENTER_FILES: [&str; 9] = [
+    "SecurityHealthSystray.exe",
+    "SecurityHealthService.exe",
+    "SecurityHealthHost.exe",
+    "SecurityHealthAgent.dll",
+    "SecurityHealthCore.dll",
+    "SecurityHealthProxyStub.dll",
+    "SecurityHealthSSO.dll",
+    "SecurityHealthSsoUdk.dll",
+    "SecurityHealthUdk.dll",
+];
+
+/// 右键菜单里的“使用 Microsoft Defender 扫描”
+const SCAN_MENU_CLASS: &str = "{09A47860-11B0-4DA5-AFA5-26D86198A780}";
 
 const ENGINE_DRIVER_FILES: [&str; 3] = [
     "Windows\\System32\\drivers\\WdBoot.sys",
@@ -94,6 +117,11 @@ impl DefenderRemovalPlan {
             .iter()
             .chain(ENGINE_DRIVER_FILES.iter())
             .map(|relative| target_root.join(relative))
+            .chain(
+                SECURITY_CENTER_FILES
+                    .iter()
+                    .map(|name| target_root.join(r"Windows\System32").join(name)),
+            )
             .collect();
         let task_cache_key = format!(
             "HKLM\\{}\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tree\\Microsoft\\Windows\\Windows Defender",
@@ -120,7 +148,7 @@ impl DefenderRemovalPlan {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DefenderRemovalReport {
     pub disabled_services: usize,
     pub deleted_service_keys: usize,
@@ -128,6 +156,26 @@ pub struct DefenderRemovalReport {
     pub deleted_task_cache: bool,
     pub deleted_task_records: usize,
     pub deleted_engine_software_key: bool,
+    /// 没做成的。一处做不成不影响其余的
+    pub failures: Vec<String>,
+}
+
+impl std::fmt::Display for DefenderRemovalReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "services={} paths={} task_cache={} task_records={} software_key={}",
+            self.deleted_service_keys,
+            self.removed_paths,
+            self.deleted_task_cache,
+            self.deleted_task_records,
+            self.deleted_engine_software_key
+        )?;
+        if !self.failures.is_empty() {
+            write!(f, " failures=[{}]", self.failures.join("; "))?;
+        }
+        Ok(())
+    }
 }
 
 fn validate_hive_alias(alias: &str) -> Result<()> {
@@ -1068,6 +1116,72 @@ fn set_delete_on_close(file: &File, delete: bool) -> Result<()> {
     Ok(())
 }
 
+/// 列出文件夹里的名称。这时手里正拿着它的删除句柄，再打开它的人必须允许共享删除；`read_dir` 不一定允许，
+/// 那样会报“正在使用”，整个移除就停在一半
+#[cfg(windows)]
+fn directory_names(path: &Path) -> Result<Vec<std::ffi::OsString>> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        FileIdBothDirectoryInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
+    };
+
+    let folder = std::fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    let mut names = Vec::new();
+    // u64：结构要按 8 字节对齐
+    let mut buffer = vec![0u64; 8192];
+    let bytes = std::mem::size_of_val(buffer.as_slice());
+    loop {
+        // SAFETY: the handle is open for listing and the buffer is writable for `bytes` bytes.
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(folder.as_raw_handle()),
+                FileIdBothDirectoryInfo,
+                buffer.as_mut_ptr().cast(),
+                bytes as u32,
+            )
+        };
+        match read {
+            Ok(()) => {}
+            Err(error) if error.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(names),
+            Err(error) => return Err(error.into()),
+        }
+        let mut at = 0;
+        loop {
+            // SAFETY: the system filled the buffer with a chain of records inside its bounds; the
+            // name follows the fixed part and is `FileNameLength` bytes long.
+            let (name, next) = unsafe {
+                let record = buffer
+                    .as_ptr()
+                    .cast::<u8>()
+                    .add(at)
+                    .cast::<FILE_ID_BOTH_DIR_INFO>();
+                let text = std::ptr::addr_of!((*record).FileName).cast::<u16>();
+                let units = (*record).FileNameLength as usize / 2;
+                (
+                    std::ffi::OsString::from_wide(std::slice::from_raw_parts(text, units)),
+                    (*record).NextEntryOffset as usize,
+                )
+            };
+            if name != "." && name != ".." {
+                names.push(name);
+            }
+            if next == 0 {
+                break;
+            }
+            at += next;
+        }
+    }
+}
+
 #[cfg(windows)]
 fn remove_pinned_object(
     path: &Path,
@@ -1077,14 +1191,8 @@ fn remove_pinned_object(
     verify_path_identity(path, object.identity, allow_file_hard_links)?;
 
     if object.identity.is_directory {
-        let entries = std::fs::read_dir(path)
-            .with_context(|| format!("enumerate retained Defender directory {}", path.display()))?
-            .map(|entry| {
-                entry
-                    .map(|entry| entry.file_name())
-                    .with_context(|| format!("enumerate entry below {}", path.display()))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let entries = directory_names(path)
+            .with_context(|| format!("enumerate retained Defender directory {}", path.display()))?;
         verify_path_identity(path, object.identity, allow_file_hard_links)?;
         for name in entries {
             if name.to_string_lossy().contains(['\\', '/']) {
@@ -1160,11 +1268,6 @@ fn remove_pinned_object(
         Err(error) => Err(error)
             .with_context(|| format!("verify deletion of retained Defender object {}", path.display())),
     }
-}
-
-#[cfg(windows)]
-fn remove_owned_path(path: &Path) -> Result<bool> {
-    remove_owned_path_with_policy(path, false)
 }
 
 #[cfg(not(windows))]
@@ -1306,10 +1409,59 @@ fn remove_task_cache_records(
     Ok(removed)
 }
 
-/// Deeply remove only the offline Microsoft Defender Antivirus engine.
+/// 托盘图标的自动启动、设置页的入口、右键菜单、通知和 SmartScreen，都在 SOFTWARE 里
+fn switch_off_security_center(software_hive_alias: &str) -> Result<()> {
+    let soft = format!("HKLM\\{software_hive_alias}");
+    let windows = format!(r"{soft}\Microsoft\Windows\CurrentVersion");
+    OfflineRegistry::delete_value(&format!(r"{windows}\Run"), "SecurityHealth")?;
+    OfflineRegistry::delete_value(
+        &format!(r"{windows}\Explorer\StartupApproved\Run"),
+        "SecurityHealth",
+    )?;
+    // 系统更新可能把程序放回来：微软自己的策略，放回来也不显示
+    let center = format!(r"{soft}\Policies\Microsoft\Windows Defender Security Center");
+    OfflineRegistry::set_dword(&format!(r"{center}\Systray"), "HideSystray", 1)?;
+    let notifications = format!(r"{center}\Notifications");
+    OfflineRegistry::set_dword(&notifications, "DisableNotifications", 1)?;
+    OfflineRegistry::set_dword(&notifications, "DisableEnhancedNotifications", 1)?;
+    // 设置里的“Windows 安全中心”打开的是已经没有的应用，把这一页藏起来
+    let explorer = format!(r"{windows}\Policies\Explorer");
+    let pages = OfflineRegistry::query_string_optional(&explorer, "SettingsPageVisibility")?;
+    if let Some(pages) = hide_settings_page(pages.as_deref(), "windowsdefender") {
+        OfflineRegistry::set_string(&explorer, "SettingsPageVisibility", &pages)?;
+    }
+    for kind in ["*", "Directory", "Drive"] {
+        OfflineRegistry::delete_key_verified(&format!(
+            r"{soft}\Classes\{kind}\shellex\ContextMenuHandlers\EPP"
+        ))?;
+    }
+    OfflineRegistry::delete_key_verified(&format!(r"{soft}\Classes\CLSID\{SCAN_MENU_CLASS}"))?;
+    OfflineRegistry::set_dword(
+        &format!(r"{soft}\Policies\Microsoft\Windows\System"),
+        "EnableSmartScreen",
+        0,
+    )?;
+    OfflineRegistry::set_string(&format!(r"{windows}\Explorer"), "SmartScreenEnabled", "Off")
+}
+
+/// 在“隐藏这些设置页”的策略里加上一页；已经藏了、或者用的是“只显示这些”时不改，返回 None
+fn hide_settings_page(now: Option<&str>, page: &str) -> Option<String> {
+    let now = now.map(str::trim).unwrap_or_default();
+    if now.is_empty() {
+        return Some(format!("hide:{page}"));
+    }
+    let pages = now.strip_prefix("hide:")?;
+    if pages.split(';').any(|known| known.trim() == page) {
+        return None;
+    }
+    Some(format!("hide:{};{page}", pages.trim_end_matches(';')))
+}
+
+/// 移除离线系统里的 Defender 杀毒引擎和“Windows 安全中心”。
 ///
-/// The caller must have already loaded the target SOFTWARE and SYSTEM hives under the supplied
-/// aliases. The target is restricted to a drive-letter root containing complete registry hives.
+/// 调用前目标系统的 SOFTWARE、SYSTEM 要已经加载在给出的名称下。Windows 自带的程序都和组件存储（WinSxS）是
+/// 硬链接，只删正在用的这个名称，组件存储里的不动。一处做不成就记下来，接着做其余的：停在一半会留下一个
+/// 半死不活的安全中心。
 pub fn remove_offline_defender_engine(
     target_partition: &str,
     software_hive_alias: &str,
@@ -1326,19 +1478,47 @@ pub fn remove_offline_defender_engine(
         system_hive_alias,
         control_sets,
     )?;
-
-    let mut disabled_services = 0;
+    let mut report = DefenderRemovalReport::default();
+    // 先停用所有服务：后面有删不掉的，它们也起不来
     for key in &plan.service_keys {
-        if OfflineRegistry::key_exists(key)? {
-            OfflineRegistry::set_dword(key, "Start", 4)
-                .with_context(|| format!("disable Defender engine service {key}"))?;
-            disabled_services += 1;
+        let disabled = OfflineRegistry::key_exists(key).and_then(|exists| {
+            if exists {
+                OfflineRegistry::set_dword(key, "Start", 4)?;
+            }
+            Ok(exists)
+        });
+        match disabled {
+            Ok(exists) => report.disabled_services += usize::from(exists),
+            Err(error) => report.failures.push(format!("disable {key}: {error:#}")),
+        }
+    }
+    if let Err(error) = switch_off_security_center(software_hive_alias) {
+        report.failures.push(format!("security center: {error:#}"));
+    }
+    match remove_task_cache_records(&plan, software_hive_alias) {
+        Ok(count) => report.deleted_task_records = count,
+        Err(error) => report.failures.push(format!("task records: {error:#}")),
+    }
+    for (key, done) in [
+        (&plan.task_cache_key, &mut report.deleted_task_cache),
+        (
+            &plan.engine_software_key,
+            &mut report.deleted_engine_software_key,
+        ),
+    ] {
+        match OfflineRegistry::delete_key_verified(key) {
+            Ok(deleted) => *done = deleted,
+            Err(error) => report.failures.push(format!("{key}: {error:#}")),
+        }
+    }
+    for key in &plan.service_keys {
+        match OfflineRegistry::delete_key_verified(key) {
+            Ok(deleted) => report.deleted_service_keys += usize::from(deleted),
+            Err(error) => report.failures.push(format!("{key}: {error:#}")),
         }
     }
 
-    let mut removed_paths = 0;
-    // Enabling the two narrowly required token privileges once avoids an unsafe path-existence
-    // probe before the first retained handle is acquired.
+    // 两个特权只开一次；没有它们删不了系统的文件
     enable_file_removal_privileges()?;
     for path in &plan.removal_paths {
         target.verify_unchanged()?;
@@ -1348,41 +1528,19 @@ pub fn remove_offline_defender_engine(
                 path.display()
             );
         }
-        if remove_owned_path(path)? {
-            removed_paths += 1;
-        }
-        target.verify_unchanged()?;
-    }
-
-    let deleted_task_records = remove_task_cache_records(&plan, software_hive_alias)?;
-    let deleted_task_cache = OfflineRegistry::delete_key_verified(&plan.task_cache_key)?;
-    let deleted_engine_software_key =
-        OfflineRegistry::delete_key_verified(&plan.engine_software_key)?;
-    let mut deleted_service_keys = 0;
-    for key in &plan.service_keys {
-        if OfflineRegistry::delete_key_verified(key)? {
-            deleted_service_keys += 1;
+        let removed = remove_owned_path_with_file_hard_links(path).and_then(|removed| {
+            verify_removal_path_absent(path)?;
+            Ok(removed)
+        });
+        match removed {
+            Ok(removed) => report.removed_paths += usize::from(removed),
+            Err(error) => report
+                .failures
+                .push(format!("{}: {error:#}", path.display())),
         }
     }
-
-    for key in &plan.service_keys {
-        if OfflineRegistry::key_exists(key)? {
-            anyhow::bail!("Defender engine service key survived removal: {key}");
-        }
-    }
-    for path in &plan.removal_paths {
-        target.verify_unchanged()?;
-        verify_removal_path_absent(path)?;
-    }
-
-    Ok(DefenderRemovalReport {
-        disabled_services,
-        deleted_service_keys,
-        removed_paths,
-        deleted_task_cache,
-        deleted_task_records,
-        deleted_engine_software_key,
-    })
+    target.verify_unchanged()?;
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -1421,6 +1579,39 @@ mod tests {
             .removal_paths
             .iter()
             .all(|path| !path.to_string_lossy().contains("SmartScreen")));
+    }
+
+    #[test]
+    fn hiding_a_settings_page_keeps_what_is_already_there() {
+        let hide = |now| hide_settings_page(now, "windowsdefender");
+        assert_eq!(hide(None).as_deref(), Some("hide:windowsdefender"));
+        assert_eq!(hide(Some(" ")).as_deref(), Some("hide:windowsdefender"));
+        assert_eq!(
+            hide(Some("hide:gaming-gamebar;")).as_deref(),
+            Some("hide:gaming-gamebar;windowsdefender")
+        );
+        assert_eq!(hide(Some("hide:windowsdefender;about")), None);
+        assert_eq!(hide(Some("showonly:about")), None);
+    }
+
+    /// 服务、托盘、程序、设置页一起处理；给别的杀毒软件登记用的留着
+    #[test]
+    fn the_security_center_goes_with_the_engine() {
+        let plan =
+            DefenderRemovalPlan::new(PathBuf::from(r"C:\"), "pc-soft", "pc-sys", [1]).unwrap();
+        let has = |name: &str| {
+            plan.removal_paths()
+                .iter()
+                .any(|path| path.to_string_lossy().ends_with(name))
+        };
+        for name in SECURITY_CENTER_FILES {
+            assert!(has(&format!(r"System32\{name}")), "{name}");
+        }
+        assert!(!has("SecurityCenterBroker.dll") && !has("SecurityCenterBrokerPS.dll"));
+        assert!(plan
+            .service_keys()
+            .iter()
+            .any(|key| key.ends_with(r"Services\SecurityHealthService")));
     }
 
     #[test]
@@ -1556,7 +1747,31 @@ mod tests {
     fn absent_whitelisted_path_is_a_verified_noop() {
         let directory = temporary_test_directory("absent");
         std::fs::create_dir(&directory).unwrap();
-        assert!(!remove_owned_path(&directory.join("Windows Defender")).unwrap());
+        let absent = directory.join("Windows Defender");
+        assert!(!remove_owned_path_with_file_hard_links(&absent).unwrap());
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    /// Windows 自带的程序都和组件存储是硬链接。以前遇到一个就整个中止，留下半死不活的安全中心
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "deletes a temporary tree with elevated privileges; run explicitly on a test host"]
+    fn a_folder_with_component_store_files_is_removed_completely() {
+        let directory = temporary_test_directory("store-links");
+        let engine = directory.join("Windows Defender");
+        std::fs::create_dir_all(engine.join("zh-CN")).unwrap();
+        std::fs::write(engine.join("zh-CN").join("MpAsDesc.dll.mui"), b"text").unwrap();
+        let store = directory.join("winsxs-copy.exe");
+        std::fs::write(&store, b"program").unwrap();
+        std::fs::hard_link(&store, engine.join("MpCmdRun.exe")).unwrap();
+        if let Err(error) = enable_file_removal_privileges() {
+            eprintln!("not elevated: {error:#}");
+            std::fs::remove_dir_all(directory).unwrap();
+            return;
+        }
+        assert!(remove_owned_path_with_file_hard_links(&engine).unwrap());
+        assert!(!engine.exists());
+        assert_eq!(std::fs::read(&store).unwrap(), b"program");
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

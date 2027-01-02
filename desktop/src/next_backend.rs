@@ -248,6 +248,7 @@ pub fn run(
         software_categories: Mutex::new(Vec::new()),
         software_groups: Mutex::new(Vec::new()),
         software_installed: Default::default(),
+        inventory: Default::default(),
         drives: Default::default(),
         finder: Default::default(),
         file_problems: check_program_files(),
@@ -322,6 +323,8 @@ struct NextBackend {
     /// 文件索引、找到的镜像
     #[cfg_attr(feature = "ui-demo", allow(dead_code))]
     finder: crate::next_search::Finder,
+    /// 本机装着的软件（高级选项里打开“在桌面保存已装软件清单”时读的）
+    inventory: Mutex<crate::core::software_inventory::Inventory>,
     /// 各盘的剩余空间与类型（自动选择位置用）
     #[cfg_attr(feature = "ui-demo", allow(dead_code))]
     drives: Arc<Mutex<DriveCache>>,
@@ -1946,20 +1949,41 @@ impl Backend for NextBackend {
             Ok(_) => {}
             Err(error) => return Err(error.to_string()),
         }
+        use crate::core::native_backup_controller::{plan_backup_launch, plan_snapshot_backup};
         let pe_list = self.pe_list();
-        let plan = crate::core::native_backup_controller::plan_backup_launch(
+        // 备份的是正在用的系统：先试着做系统快照，直接在 Windows 里备份；做不了再重启到 PE 里备份
+        let live = (source.is_system_partition && !self.is_pe())
+            .then(|| plan_snapshot_backup(&config))
+            .transpose()
+            .map_err(|error| error.to_string())?
+            .flatten();
+        let plan = plan_backup_launch(
             &config,
             self.is_pe(),
             source.is_system_partition,
             pe_list.first(),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string());
+        let threads = app_config.download_threads;
+        if let Some(live) = live {
+            log::info!(
+                "[新界面] 开始备份: source={}，先试系统快照",
+                config.source_partition
+            );
+            let guard = self.begin_write()?;
+            let app_config = Some(self.app_config.clone());
+            return Ok(spawn_job(true, move |tx, cancel| {
+                let _guard = guard;
+                let after_restart = plan.map(|plan| plan.intent);
+                run_live_backup_job(live, after_restart, threads, app_config, tx, cancel)
+            }));
+        }
+        let plan = plan?;
         log::info!(
             "[新界面] 开始备份: source={}, mode={:?}",
             config.source_partition,
             plan.preview.mode
         );
-        let threads = app_config.download_threads;
         let via_pe =
             plan.preview.mode == crate::core::native_backup_controller::BackupLaunchMode::ViaPe;
         let guard = self.begin_write()?;
@@ -1968,7 +1992,7 @@ impl Backend for NextBackend {
         // PE 里直接备份：开始后不能取消
         Ok(spawn_job(!self.is_pe(), move |tx, cancel| {
             let _guard = guard;
-            run_backup_job(plan.intent, threads, via_pe, config, tx, cancel)
+            run_backup_job(plan.intent, threads, via_pe, config, "", tx, cancel)
         }))
     }
 
@@ -3813,7 +3837,7 @@ impl Backend for NextBackend {
             crate::tr!("禁用保留存储"),
             crate::tr!("禁用用户账户控制（UAC）"),
             crate::tr!("禁用设备自动加密"),
-            crate::tr!("移除指定预装应用"),
+            crate::tr!("移除不常用的预装应用"),
             if a.migrate_wifi && !a.wifi_ssid.is_empty() {
                 crate::tr!("迁移当前 Wi-Fi 配置（SSID：{}）", a.wifi_ssid)
             } else {
@@ -3851,9 +3875,9 @@ impl Backend for NextBackend {
         // 装好以后：只对这一次安装有效，默认都不选
         let after = crate::tr!("安装完成后");
         items.push(toggle(
-            "bring_back",
+            "software_list",
             &after,
-            crate::tr!("重新安装当前使用的软件"),
+            crate::tr!("在桌面保存已装软件清单"),
             a.bring_back_software,
         ));
         items.push(toggle(
@@ -4112,8 +4136,8 @@ impl Backend for NextBackend {
             }
             return Ok(());
         }
-        if key == "bring_back" {
-            return self.set_bring_back(on);
+        if key == "software_list" {
+            return self.set_software_list(on);
         }
         // Wi-Fi：打开时读取当前连接的配置（与经典界面相同），读不到就不打开
         let wifi = if key == "sys9" && on {
@@ -4211,42 +4235,49 @@ impl Backend for NextBackend {
         }
     }
 
-    fn preinstall_options(&self) -> Vec<(String, String, bool)> {
+    fn preinstall(&self) -> Vec<next_ui::PreinstallChoice> {
         let selected: Vec<String> = lock(&self.app_config)
             .install_prefs
             .advanced_options
             .preinstalled_software
             .iter()
-            .map(|p| p.id.clone())
+            .map(|package| package.id.clone())
             .collect();
-        lock(&self.software_categories)
-            .iter()
-            .flat_map(|category| {
-                category.items.iter().filter_map(move |item| {
-                    let package = NativeDownloadController::selected_package(item)?;
-                    let label = format!("{} · {}", category.name, item.name);
-                    Some((package.id.clone(), label))
-                })
-            })
-            .map(|(id, label)| {
-                let on = selected.iter().any(|s| s == &id);
-                (id, label, on)
-            })
-            .collect()
+        let groups = lock(&self.software_groups).clone();
+        let categories = lock(&self.software_categories);
+        let mut choices = Vec::new();
+        for (group, category) in groups.into_iter().enumerate() {
+            let items = categories.get(category).map(|category| &category.items);
+            for (index, software) in items.into_iter().flatten().enumerate() {
+                // VMware Tools 是单独的开关
+                if software.vm_tools {
+                    continue;
+                }
+                if let Some(package) = NativeDownloadController::selected_package(software) {
+                    choices.push(next_ui::PreinstallChoice {
+                        item: ItemRef::Software { group, index },
+                        on: selected.contains(&package.id),
+                        built_in: crate::core::software_inventory::comes_with_windows(&package.id),
+                    });
+                }
+            }
+        }
+        choices
     }
 
-    fn set_preinstall(&self, ids: &[String]) {
-        let packages: Vec<lr_core::software_install::SelectedSoftwarePackage> =
-            lock(&self.software_categories)
-                .iter()
-                .flat_map(|category| category.items.iter())
-                .filter_map(NativeDownloadController::selected_package)
-                .filter(|package| ids.iter().any(|id| id == &package.id))
-                .collect();
+    fn set_preinstall(&self, items: &[ItemRef], on: bool) {
+        let packages: Vec<_> = items
+            .iter()
+            .filter_map(|item| self.software_item(*item))
+            .filter_map(|software| NativeDownloadController::selected_package(&software))
+            .collect();
         let mut config = lock(&self.app_config);
-        config.install_prefs.advanced_options.preinstalled_software = packages;
-        if let Err(error) = config.save() {
-            log::warn!("[新界面] 保存预装软件失败: {error}");
+        let chosen = &mut config.install_prefs.advanced_options.preinstalled_software;
+        for package in packages {
+            chosen.retain(|known| known.id != package.id);
+            if on {
+                chosen.push(package);
+            }
         }
     }
 
@@ -4407,6 +4438,7 @@ impl Backend for NextBackend {
             let _ = &form;
             return Ok(crate::next_demo::install_job());
         }
+        self.write_software_list();
         let app_config = lock(&self.app_config).clone();
         let pe_list = self.pe_list();
         let vmware = self.vmware_tools_package();
@@ -4797,44 +4829,32 @@ impl NextBackend {
             .and_then(NativeDownloadController::selected_package)
     }
 
-    /// 装好后把现在用的软件装回来：在线目录里有的加进预装软件，其余的写成清单，装好后放到桌面
-    fn set_bring_back(&self, on: bool) -> Result<(), String> {
+    /// 把这台电脑上的软件列成清单，装好后放到新系统的桌面。哪些会自动装、哪些要自己装，由预装软件的勾选决定，
+    /// 开始安装时才写（[`Self::write_software_list`]）
+    fn set_software_list(&self, on: bool) -> Result<(), String> {
         use crate::core::software_inventory;
         let found = if cfg!(any(feature = "ui-demo", feature = "non-elevated-tests")) {
             Ok(software_inventory::Inventory::default())
         } else {
             software_inventory::read(&lock(&self.software_categories))
         };
+        if on {
+            *lock(&self.inventory) = found?;
+        }
         let mut config = lock(&self.app_config);
         let options = &mut config.install_prefs.advanced_options;
-        if !on {
-            options.bring_back_software = false;
-            options.software_list.clear();
-            if let Ok(found) = found {
-                options
-                    .preinstalled_software
-                    .retain(|package| !found.packages.iter().any(|known| known.id == package.id));
-            }
-            return Ok(());
-        }
-        let found = found?;
-        for package in &found.packages {
-            if !options
-                .preinstalled_software
-                .iter()
-                .any(|known| known.id.eq_ignore_ascii_case(&package.id))
-            {
-                options.preinstalled_software.push(package.clone());
-            }
-        }
-        options.software_list = found.list();
-        options.bring_back_software = true;
-        log::info!(
-            "[新界面] 装好后装回软件: 自动 {} 个, 清单 {} 个",
-            found.packages.len(),
-            found.others.len()
-        );
+        options.bring_back_software = on;
+        options.software_list.clear();
         Ok(())
+    }
+
+    /// 开始安装之前：按现在勾选的预装软件写好清单
+    fn write_software_list(&self) {
+        let mut config = lock(&self.app_config);
+        let options = &mut config.install_prefs.advanced_options;
+        if options.bring_back_software {
+            options.software_list = lock(&self.inventory).list(&options.preinstalled_software);
+        }
     }
 
     /// 各盘的情况，用来自动选择位置。界面每次只取最近一次的结果，超过一分钟就在后台重新读
@@ -5191,11 +5211,90 @@ fn skipped_note(
 }
 
 /// 备份任务：需要时先下载 PE，再执行备份并把执行器的消息转成界面事件
+/// 备份正在使用的系统：做一个系统快照，从快照里备份，期间可以照常用电脑。快照做不了（服务被停用或精简掉、空间不够、
+/// 被安全软件拦下）时，改成重启到 PE 里备份；`after_restart` 是那时用的计划，没有可用的 PE 时是原因
+fn run_live_backup_job(
+    mut live: crate::core::native_backup_controller::DirectBackupIntent,
+    after_restart: Result<crate::core::native_backup_controller::BackupLaunchIntent, String>,
+    download_threads: u8,
+    app_config: Option<Arc<Mutex<AppConfig>>>,
+    tx: JobSender,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+) {
+    use crate::core::native_backup_controller::BackupLaunchIntent;
+    use next_ui::{JobEvent, JobOutcome};
+
+    let steps = ["准备", "备份分区", "完成"].map(str::to_owned);
+    let _ = tx.send(JobEvent::Steps(steps.to_vec(), 0));
+    let _ = tx.send(JobEvent::Progress {
+        percent: None,
+        text: crate::tr!("正在创建系统快照"),
+    });
+    match take_snapshot(&live.config.source_partition, &cancel) {
+        // 快照要留到备份完才释放
+        Ok(snapshot) => {
+            live.snapshot_root = Some(snapshot.root().to_owned());
+            let intent = BackupLaunchIntent::Direct(live);
+            run_backup_job(intent, download_threads, false, app_config, "", tx, cancel);
+            drop(snapshot);
+        }
+        Err(lr_core::volume_snapshot::Unavailable::Cancelled) => done(
+            &tx,
+            JobOutcome::Cancelled {
+                detail: crate::tr!("备份已取消，本次写入的文件已删除。"),
+            },
+        ),
+        Err(lr_core::volume_snapshot::Unavailable::Failed(reason)) => {
+            log::warn!("[BACKUP] 系统快照不可用，改为重启后备份: {reason}");
+            match after_restart {
+                Ok(intent) => {
+                    let note = crate::tr!("此电脑暂时无法创建系统快照，已改为重启后备份。");
+                    run_backup_job(
+                        intent,
+                        download_threads,
+                        true,
+                        app_config,
+                        &note,
+                        tx,
+                        cancel,
+                    )
+                }
+                Err(error) => {
+                    log::warn!("[BACKUP] 也不能重启后备份: {error}");
+                    let detail = crate::tr!(
+                        "此电脑暂时无法创建系统快照，重启后备份又需要先下载安装环境。请连接网络后重试。"
+                    );
+                    done(&tx, failed(crate::tr!("无法开始备份"), detail))
+                }
+            }
+        }
+    }
+}
+
+/// 给一个盘符的分区做快照
+fn take_snapshot(
+    partition: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<lr_core::volume_snapshot::Snapshot, lr_core::volume_snapshot::Unavailable> {
+    use lr_core::volume_snapshot::{Snapshot, Unavailable};
+    use lr_core::windows_storage::{stable_volume_identity, volume_guid_path_for_partition};
+    let letter = partition.chars().next().unwrap_or('C');
+    let volume = stable_volume_identity(letter)
+        .and_then(|identity| {
+            let extent = identity.extent;
+            volume_guid_path_for_partition(extent.disk_number, extent.offset_bytes)
+        })
+        .map_err(|error| Unavailable::Failed(format!("find the volume of {partition}: {error}")))?;
+    Snapshot::take(&volume, cancel)
+}
+
 fn run_backup_job(
     intent: crate::core::native_backup_controller::BackupLaunchIntent,
     download_threads: u8,
     via_pe: bool,
     app_config: Option<Arc<Mutex<AppConfig>>>,
+    // 写在结果前面的说明，例如为什么改成了重启后备份
+    note: &str,
     tx: JobSender,
     cancel: Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -5222,6 +5321,10 @@ fn run_backup_job(
         BackupLaunchIntent::Direct(direct) => {
             Some(std::path::PathBuf::from(&direct.config.save_path))
         }
+        BackupLaunchIntent::ViaPe(_) => None,
+    };
+    let snapshot_root = match &intent {
+        BackupLaunchIntent::Direct(direct) => direct.snapshot_root.clone(),
         BackupLaunchIntent::ViaPe(_) => None,
     };
 
@@ -5319,7 +5422,7 @@ fn run_backup_job(
                             crate::tr!("系统备份已完成")
                         },
                         detail: if via_pe {
-                            crate::tr!("重启后会自动完成备份。")
+                            format!("{note}{}", crate::tr!("重启后会自动完成备份。"))
                         } else {
                             crate::tr!("备份文件已成功创建。")
                         },
@@ -5352,6 +5455,15 @@ fn run_backup_job(
             }
             M::Failed { error, .. } => {
                 log::warn!("[新界面] 备份失败: {error}");
+                // 系统盘快满时，系统会把快照提前删掉，读到一半就读不下去了
+                if snapshot_root
+                    .as_deref()
+                    .is_some_and(|root| !lr_core::volume_snapshot::still_there(root))
+                {
+                    let detail =
+                        crate::tr!("系统快照中途失效，可能是系统盘空间不足。请清理系统盘后重试。");
+                    return done(&tx, failed(crate::tr!("备份失败"), detail));
+                }
                 return done(&tx, failed(crate::tr!("备份失败"), error));
             }
         }

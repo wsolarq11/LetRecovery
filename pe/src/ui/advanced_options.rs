@@ -330,24 +330,18 @@ pub fn apply_advanced_options(
         }
     }
 
-    // 5. Windows Security UI is distinct from the preserved Security Health/Firewall services.
-    // Remove the Defender Antivirus engine and exactly target the Windows Security UI AppX;
-    // preserve SecurityHealthService, wscsvc, mpssvc, and firewall services.
+    // 5. 移除 Defender 杀毒引擎和“Windows 安全中心”（服务、托盘、程序、设置页入口）；它的界面在后面用 DISM 移除。
+    //    保留 wscsvc（别的杀毒软件要登记）和防火墙
     if config.disable_windows_defender {
         match lr_core::defender_removal::remove_offline_defender_engine(
             target_partition,
             "pc-soft",
             "pc-sys",
         ) {
-            Ok(report) => log::info!(
-                "[ADVANCED] Defender 杀毒引擎移除完成: disabled_services={}, deleted_service_keys={}, removed_paths={}, deleted_task_cache={}, deleted_task_records={}, deleted_engine_software_key={}",
-                report.disabled_services,
-                report.deleted_service_keys,
-                report.removed_paths,
-                report.deleted_task_cache,
-                report.deleted_task_records,
-                report.deleted_engine_software_key
-            ),
+            Ok(report) if report.failures.is_empty() => {
+                log::info!("[ADVANCED] Defender 与安全中心已移除: {report}")
+            }
+            Ok(report) => log::warn!("[ADVANCED_DEFENDER] 有几处没有移除，安装继续: {report}"),
             Err(error) => log::warn!(
                 "[ADVANCED_DEFENDER] status=warning detail={error:#}; optional Defender removal was not completed; installation continues"
             ),
@@ -921,6 +915,14 @@ fn apply_curated_appx_cleanup(target_partition: &str) {
             error.to_string()
         ),
     }
+    // DISM 做不了的（没有应用组件、版本比新系统旧）在这里补做，并且不让它们装回来
+    match lr_core::app_cleanup::finish(
+        target_partition,
+        lr_core::offline_appx::CURATED_PREINSTALLED_APPX,
+    ) {
+        Ok(done) => done.log(),
+        Err(error) => log::warn!("[APPS] 收尾没有做成，安装继续: {error:#}"),
+    }
 }
 
 fn apply_remove_sec_health_ui(target_partition: &str) {
@@ -959,6 +961,13 @@ fn apply_remove_sec_health_ui(target_partition: &str) {
             "[ADVANCED_SEC_HEALTH_UI] phase=offline_provisioning status=warning reason={:?}",
             error.to_string()
         ),
+    }
+    match lr_core::app_cleanup::retire_offline(
+        target_partition,
+        lr_core::sec_health_ui::SEC_HEALTH_UI_IDENTITIES,
+    ) {
+        Ok(retired) => log::info!("[ADVANCED_SEC_HEALTH_UI] 从预配清单里去掉: {retired:?}"),
+        Err(error) => log::warn!("[ADVANCED_SEC_HEALTH_UI] 预配清单没有清理: {error:#}"),
     }
 }
 

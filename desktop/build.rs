@@ -122,8 +122,7 @@ fn main() {
         display_version = custom.trim().to_owned();
         numeric_version = branded_numeric_version(&display_version, &numeric_version);
     }
-    // 内部测试版（internal-preview 功能，默认开启）：构建后 30 天到期，界面显示“内部测试版”。
-    // 正式发布时从 desktop/Cargo.toml 的 default 功能里去掉 internal-preview 即可。
+    // 内部测试版（internal-preview 功能，正式版不带）：构建后 30 天到期，界面显示“内部测试版”。
     if std::env::var_os("CARGO_FEATURE_INTERNAL_PREVIEW").is_some() {
         println!(
             "cargo:rustc-env=BUILD_EXPIRES={}",

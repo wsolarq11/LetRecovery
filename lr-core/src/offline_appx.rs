@@ -22,6 +22,8 @@ pub struct CuratedAppxIdentity {
     pub package_family_name: &'static str,
 }
 
+/// “移除不常用的预装应用”移除的全部应用。Xbox 身份验证（`Microsoft.XboxIdentityProvider`）故意留着：它没有界面，
+/// 但商店里的游戏要靠它登录。OneDrive 也留着
 pub const CURATED_PREINSTALLED_APPX: &[CuratedAppxIdentity] = &[
     CuratedAppxIdentity {
         id: "clipchamp",
@@ -102,6 +104,138 @@ pub const CURATED_PREINSTALLED_APPX: &[CuratedAppxIdentity] = &[
         id: "quick_assist",
         package_name: "MicrosoftCorporationII.QuickAssist",
         package_family_name: "MicrosoftCorporationII.QuickAssist_8wekyb3d8bbwe",
+    },
+    // 新版 Outlook
+    CuratedAppxIdentity {
+        id: "outlook",
+        package_name: "Microsoft.OutlookForWindows",
+        package_family_name: "Microsoft.OutlookForWindows_8wekyb3d8bbwe",
+    },
+    // 邮件和日历（已停用）
+    CuratedAppxIdentity {
+        id: "mail_calendar",
+        package_name: "Microsoft.windowscommunicationsapps",
+        package_family_name: "Microsoft.windowscommunicationsapps_8wekyb3d8bbwe",
+    },
+    // 获取帮助
+    CuratedAppxIdentity {
+        id: "get_help",
+        package_name: "Microsoft.GetHelp",
+        package_family_name: "Microsoft.GetHelp_8wekyb3d8bbwe",
+    },
+    // 反馈中心
+    CuratedAppxIdentity {
+        id: "feedback_hub",
+        package_name: "Microsoft.WindowsFeedbackHub",
+        package_family_name: "Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe",
+    },
+    // Xbox（Windows 11）
+    CuratedAppxIdentity {
+        id: "xbox",
+        package_name: "Microsoft.GamingApp",
+        package_family_name: "Microsoft.GamingApp_8wekyb3d8bbwe",
+    },
+    // Xbox 主机小帮手（Windows 10）
+    CuratedAppxIdentity {
+        id: "xbox_companion",
+        package_name: "Microsoft.XboxApp",
+        package_family_name: "Microsoft.XboxApp_8wekyb3d8bbwe",
+    },
+    // Xbox 界面组件
+    CuratedAppxIdentity {
+        id: "xbox_tcui",
+        package_name: "Microsoft.Xbox.TCUI",
+        package_family_name: "Microsoft.Xbox.TCUI_8wekyb3d8bbwe",
+    },
+    // Game Bar
+    CuratedAppxIdentity {
+        id: "game_bar",
+        package_name: "Microsoft.XboxGamingOverlay",
+        package_family_name: "Microsoft.XboxGamingOverlay_8wekyb3d8bbwe",
+    },
+    // Game Bar 插件
+    CuratedAppxIdentity {
+        id: "game_bar_plugin",
+        package_name: "Microsoft.XboxGameOverlay",
+        package_family_name: "Microsoft.XboxGameOverlay_8wekyb3d8bbwe",
+    },
+    // 游戏语音转文字
+    CuratedAppxIdentity {
+        id: "game_speech",
+        package_name: "Microsoft.XboxSpeechToTextOverlay",
+        package_family_name: "Microsoft.XboxSpeechToTextOverlay_8wekyb3d8bbwe",
+    },
+    // 小组件
+    CuratedAppxIdentity {
+        id: "widgets",
+        package_name: "MicrosoftWindows.Client.WebExperience",
+        package_family_name: "MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy",
+    },
+    // 小组件的运行库
+    CuratedAppxIdentity {
+        id: "widgets_runtime",
+        package_name: "Microsoft.WidgetsPlatformRuntime",
+        package_family_name: "Microsoft.WidgetsPlatformRuntime_8wekyb3d8bbwe",
+    },
+    // 小组件里的资讯
+    CuratedAppxIdentity {
+        id: "widgets_feed",
+        package_name: "Microsoft.StartExperiencesApp",
+        package_family_name: "Microsoft.StartExperiencesApp_8wekyb3d8bbwe",
+    },
+    // Power Automate
+    CuratedAppxIdentity {
+        id: "power_automate",
+        package_name: "Microsoft.PowerAutomateDesktop",
+        package_family_name: "Microsoft.PowerAutomateDesktop_8wekyb3d8bbwe",
+    },
+    // 开发人员主页
+    CuratedAppxIdentity {
+        id: "dev_home",
+        package_name: "Microsoft.Windows.DevHome",
+        package_family_name: "Microsoft.Windows.DevHome_8wekyb3d8bbwe",
+    },
+    // Cortana（已停用）
+    CuratedAppxIdentity {
+        id: "cortana",
+        package_name: "Microsoft.549981C3F5F10",
+        package_family_name: "Microsoft.549981C3F5F10_8wekyb3d8bbwe",
+    },
+    // 混合现实门户（已停用）
+    CuratedAppxIdentity {
+        id: "mixed_reality",
+        package_name: "Microsoft.MixedReality.Portal",
+        package_family_name: "Microsoft.MixedReality.Portal_8wekyb3d8bbwe",
+    },
+    // 3D 查看器
+    CuratedAppxIdentity {
+        id: "viewer_3d",
+        package_name: "Microsoft.Microsoft3DViewer",
+        package_family_name: "Microsoft.Microsoft3DViewer_8wekyb3d8bbwe",
+    },
+    // Skype（已停用）
+    CuratedAppxIdentity {
+        id: "skype",
+        package_name: "Microsoft.SkypeApp",
+        package_family_name: "Microsoft.SkypeApp_kzf8qxf38zg5c",
+    },
+    // 人脉
+    CuratedAppxIdentity {
+        id: "people",
+        package_name: "Microsoft.People",
+        package_family_name: "Microsoft.People_8wekyb3d8bbwe",
+    },
+    // 地图（已停用）
+    CuratedAppxIdentity {
+        id: "maps",
+        package_name: "Microsoft.WindowsMaps",
+        package_family_name: "Microsoft.WindowsMaps_8wekyb3d8bbwe",
+    },
+    // 领英
+    CuratedAppxIdentity {
+        id: "linkedin",
+        package_name: "7EE7776C.LinkedInforWindows",
+        package_family_name: "7EE7776C.LinkedInforWindows_w1wdnht996qgy",
     },
 ];
 
@@ -987,7 +1121,7 @@ mod tests {
 
     #[test]
     fn preinstalled_allowlist_is_exact_and_covers_the_supported_cleanup_scope() {
-        assert_eq!(CURATED_PREINSTALLED_APPX.len(), 16);
+        assert_eq!(CURATED_PREINSTALLED_APPX.len(), 38);
         let mut families = std::collections::HashSet::new();
         assert!(CURATED_PREINSTALLED_APPX
             .iter()
@@ -1005,6 +1139,14 @@ mod tests {
             "weather",
             "microsoft_pc_manager",
             "get_started",
+            "outlook",
+            "get_help",
+            "feedback_hub",
+            "xbox",
+            "game_bar",
+            "widgets",
+            "widgets_runtime",
+            "widgets_feed",
         ] {
             assert!(CURATED_PREINSTALLED_APPX.iter().any(|item| item.id == id));
         }
@@ -1016,7 +1158,10 @@ mod tests {
         assert!(!CURATED_PREINSTALLED_APPX.iter().any(|identity| {
             matches!(
                 identity.package_name,
-                "Microsoft.OneDriveSync" | "Microsoft.OutlookForWindows"
+                // 商店里的游戏要靠 XboxIdentityProvider 登录；Client.CBS 管着输入法和截图
+                "Microsoft.OneDriveSync"
+                    | "Microsoft.XboxIdentityProvider"
+                    | "MicrosoftWindows.Client.CBS"
             )
         }));
     }

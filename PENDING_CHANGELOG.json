@@ -114,12 +114,12 @@
       "en-US": "Progress messages while downloading preinstalled software (retrying, skipped, downloaded, finished) are now translated instead of always appearing in Chinese."
     },
     {
-      "zh-CN": "新界面 LetRecovery (Next) 内部测试版：主页按节日与时段问候；系统安装、系统备份、在线下载、硬件信息、设置与关于都已改用新界面，工具箱的大部分工具也可在新界面中使用。其余功能在经典界面中打开，可随时切换。",
-      "en-US": "New LetRecovery (Next) interface, internal preview: the home page greets you by holiday or time of day, and system installation, backup, online downloads, hardware info, settings and About now use the new interface, as do most toolbox tools. The remaining features open in the classic interface, which you can switch to at any time."
+      "zh-CN": "全新界面 LetRecovery (Next)：主页按节日与时段问候，所有功能都已改用新界面。",
+      "en-US": "New LetRecovery (Next) interface: the home page greets you by holiday or time of day, and every feature now uses the new interface."
     },
     {
-      "zh-CN": "启动时显示启动界面；内部测试版自构建起 30 天后到期。",
-      "en-US": "A splash screen now appears at startup. Internal preview builds expire 30 days after they are built."
+      "zh-CN": "启动时显示启动界面。",
+      "en-US": "A splash screen now appears at startup."
     },
     {
       "zh-CN": "PE 端的安装、备份、扩容进度窗口改用新界面，步骤、进度与结果一目了然；可在其中查看高级选项、错误详情和恢复信息。",
@@ -614,10 +614,6 @@
       "en-US": "The software list is now a full page with one card per program. Search and sort the list, and use the More menu to uninstall, modify or force uninstall. Leftover files and registry entries can be cleaned up afterwards."
     },
     {
-      "zh-CN": "内部测试版的“关于”页增加“界面调试”，可以用示例数据打开每一个界面。",
-      "en-US": "Internal test builds: added UI debugging to the About page, which opens every screen with sample data."
-    },
-    {
       "zh-CN": "下载次数过多被服务器限制时，会直接说明并提示稍后再试，不再提示检查网络。",
       "en-US": "When the server limits downloads, LetRecovery now says so and asks you to try again later instead of blaming the network."
     },
@@ -720,6 +716,38 @@
     {
       "zh-CN": "选择文件或文件夹时，选择窗口始终显示在软件前面，不再被主窗口盖住。",
       "en-US": "The file and folder pickers now always stay in front of the app and can no longer end up hidden behind it."
+    },
+    {
+      "zh-CN": "选择预装软件改为单独的页面，与“在线下载”一样使用卡片，可以搜索、按分类勾选；默认不再勾选任何软件。",
+      "en-US": "Choosing preinstalled software now has its own page with cards like Online Download, including search and categories. Nothing is selected by default any more."
+    },
+    {
+      "zh-CN": "系统安装页面会提示此电脑上有多少款软件可以自动重装，点击“一并安装”即可全部勾选。",
+      "en-US": "The System Installation page now tells you how many apps on this PC can be reinstalled automatically and selects them all with one click."
+    },
+    {
+      "zh-CN": "滚动“高级选项”页面时，顶部的分类按钮保持不动。",
+      "en-US": "The category buttons at the top of Advanced Options now stay in place while you scroll."
+    },
+    {
+      "zh-CN": "“重新安装当前使用的软件”改为“在桌面保存已装软件清单”，自动安装哪些软件由预装软件页面决定。",
+      "en-US": "“Reinstall the apps currently in use” is now “Save a list of installed apps to the desktop”. Which apps are installed automatically is decided on the preinstalled software page."
+    },
+    {
+      "zh-CN": "备份正在使用的系统不再需要重启，备份期间可以照常使用电脑；无法创建系统快照时，仍会改为重启后备份。",
+      "en-US": "Backing up the system you are using no longer needs a restart, and you can keep working meanwhile. If a system snapshot cannot be created, the backup still runs after a restart."
+    },
+    {
+      "zh-CN": "“移除不常用的预装应用”新增 Outlook、Xbox、Game Bar、获取帮助、反馈中心、小组件等应用，并隐藏“入门”和“Windows 备份”。",
+      "en-US": "“Remove rarely used preinstalled apps” now also covers Outlook, Xbox, Game Bar, Get Help, Feedback Hub, Widgets and others, and hides “Get Started” and “Windows Backup”."
+    },
+    {
+      "zh-CN": "修复部分情况下预装应用没有被移除的问题，并阻止系统更新重新安装它们。",
+      "en-US": "Fixed preinstalled apps not being removed in some cases, and stopped system updates from installing them again."
+    },
+    {
+      "zh-CN": "修复选择移除 Defender 后，Windows 安全中心的图标和服务仍然保留、点击提示找不到应用的问题。",
+      "en-US": "Fixed the Windows Security icon and service staying behind after removing Defender, which led to an “app not found” message when selected."
     }
   ]
 }

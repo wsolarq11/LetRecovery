@@ -54,6 +54,15 @@ impl Canvas {
     }
     pub fn xf(&self) -> Transform { Transform::from_row(self.scale, 0.0, 0.0, self.scale, -self.off.0, -self.off.1) }
     pub fn clear(&mut self, argb: u32) { self.pm.fill(color(argb)); }
+    /// 把一块（DIP）擦成完全透明（LetRecovery 补丁 0009）
+    pub fn erase(&mut self, r: Rect) {
+        let (w, h, s, off) = (self.pm.width() as i32, self.pm.height() as i32, self.scale, self.off);
+        let px = |v: f32, off: f32, most: i32| ((v * s - off).round() as i32).clamp(0, most);
+        let (x0, x1) = (px(r.x, off.0, w), px(r.right(), off.0, w));
+        let (y0, y1) = (px(r.y, off.1, h), px(r.bottom(), off.1, h));
+        let data = self.pm.data_mut();
+        for y in y0..y1 { data[((y * w + x0) * 4) as usize..((y * w + x1.max(x0)) * 4) as usize].fill(0); }
+    }
     /// 合成一个离屏层：以层中心为原点缩放（RenderTransformOrigin 0.5,0.5），带整体不透明度。x/y 为层左上角像素坐标。
     pub fn composite(&mut self, src: &Canvas, x: f32, y: f32, scale: f32, opacity: f32) {
         let (w, h) = (src.pm.width() as f32, src.pm.height() as f32);

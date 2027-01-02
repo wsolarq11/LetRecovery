@@ -162,10 +162,9 @@
 
 ## 内部测试版
 
-- `desktop/Cargo.toml` 的默认功能含 `internal-preview`：窗口标题、启动界面与关于页显示“内部测试版”，
+- 构建时加 `--features internal-preview`（正式版不带）：窗口标题、启动界面与关于页显示“内部测试版”，
   构建后 30 天到期（`build.rs` 写入 `BUILD_EXPIRES`）。到期判断：启动时按本机时间，联网后再按网络时间。
   只拦截图形界面启动，命令行、新系统首次登录收尾等内部路由不受影响。
-- 正式发布时从 `default` 里删掉 `internal-preview`，标注与到期限制随之消失。
 
 ## 版本号
 

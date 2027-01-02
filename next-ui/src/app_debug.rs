@@ -76,6 +76,7 @@ const GROUPS: &[Group] = &[
             ("系统安装", Show::Page(PageId::Install)),
             ("一键安装（小白模式）", Show::Scene(install::Scene::Easy)),
             ("高级选项", Show::Scene(install::Scene::Advanced)),
+            ("预装软件", Show::Scene(install::Scene::Preinstall)),
             ("系统备份", Show::Page(PageId::Backup)),
             ("在线下载", Show::Page(PageId::Download)),
             ("工具箱", Show::Page(PageId::Tools)),

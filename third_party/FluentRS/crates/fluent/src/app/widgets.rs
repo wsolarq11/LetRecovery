@@ -619,6 +619,54 @@ mod tests {
             assert!(!red(&mut h), "{theme:?}");
         }
     }
+    /// 停在顶上的一行（Ui::pinned）：滚动以后还在那里、点得到，被它盖住的点不到；滚下去再滚回来和原来一模一样
+    #[test]
+    fn a_pinned_row_stays_while_the_page_scrolls() {
+        use std::cell::Cell;
+        for scale in [1.0, 1.25] {
+            let hits = Rc::new((Cell::new(0), Cell::new(0)));
+            let seen = hits.clone();
+            let app = App::new("t").page("t", '\0', move |ui, _: &mut ()| {
+                ui.pinned(|ui| { if ui.danger("固定").clicked() { seen.0.set(seen.0.get() + 1); } });
+                for i in 0..60 { ui.keyed(i, |ui| { if ui.button("内容").width(300.0).clicked() { seen.1.set(seen.1.get() + 1); } }); }
+            });
+            let (cfg, build) = app.into_parts(());
+            let mut h = Headless::new(cfg, build, 900.0, 600.0, scale, Theme::Light, crate::text::Fonts::load(None));
+            h.settle(0.5);
+            let place = |h: &Headless| {
+                let first = h.root.core.nodes.values().filter(|n| n.w.as_any().is::<super::ButtonW>()).min_by_key(|n| n.order).unwrap();
+                let (o, r) = (h.root.page_org, first.w.rect());
+                (o.0 + r.x, o.1 + r.y + r.h * 0.5)
+            };
+            let image = |h: &Headless| { let (w, rows) = (h.back.width() as usize, h.back.height() as usize); let cut = (870.0 * scale) as usize; (0..rows).flat_map(|y| h.back.data()[y * w * 4..(y * w + cut) * 4].to_vec()).collect::<Vec<u8>>() };
+            let (before, start) = (image(&h), place(&h));
+            for _ in 0..9 { h.wheel(500.0, 400.0, -1.0); h.settle(0.3); }
+            assert!(h.root.scroll > 300.0, "{}", h.root.scroll);
+            let now = place(&h);
+            assert!(now.0 == start.0 && (now.1 - start.1).abs() < 0.6, "{start:?} {now:?}");
+            h.move_to(5.0, 595.0);
+            h.settle(0.5);
+            let colour = |h: &Headless, x: f32, y: f32| { let p = h.back.pixel((x * scale) as u32, (y * scale) as u32).unwrap().demultiply(); (p.red(), p.green(), p.blue()) };
+            let red = colour(&h, now.0 + 6.0, now.1);
+            assert!(red.0 > 150 && red.1 < 100, "{red:?}");
+            // 旁边被盖住的地方和页面空白处一个颜色
+            assert_eq!(colour(&h, now.0 + 200.0, now.1), colour(&h, now.0 + 500.0, now.1));
+            h.click(now.0 + 200.0, now.1);
+            assert_eq!((hits.0.get(), hits.1.get()), (0, 0));
+            h.click(now.0 + 10.0, now.1);
+            assert_eq!((hits.0.get(), hits.1.get()), (1, 0));
+            h.click(now.0 + 200.0, now.1 + 60.0);
+            assert_eq!(hits.1.get(), 1);
+            for _ in 0..20 { h.wheel(500.0, 400.0, 1.0); h.settle(0.2); }
+            h.move_to(5.0, 595.0);
+            h.key(0x1B);
+            h.settle(3.0);
+            assert_eq!(h.root.scroll, 0.0);
+            let after = image(&h);
+            let differ = before.iter().zip(&after).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+            assert!(differ < 400, "{scale}: {differ}");
+        }
+    }
     /// 刚变成可用就卡了一下：对话框里的、页面上的按钮都不能停在灰色上
     #[test]
     fn a_slow_frame_does_not_leave_the_old_colour() {

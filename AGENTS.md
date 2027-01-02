@@ -92,7 +92,7 @@ cargo test -p letrecovery-setup --locked
 - 新界面的页面在 `next-ui/src/app*.rs`，系统操作经 `Backend`（正常端实现在 `desktop/src/next_backend.rs`）。新增页面先在 `next-ui/examples/preview.rs` 加截图再说完成。
 - 新界面的子视图用导航栏的返回按钮（`ui.page_back`）加页眉面包屑（FluentRS `ui.page_breadcrumb`），页面里不放“返回”链接；对话框只用 `next-ui/src/modal.rs`（FluentRS 的 ContentDialog），不要自己画对话框。布局、按钮反馈、空状态等约定见 `docs/NEXT_UI.md` 的“界面约定”。
 - “重试”“刷新”后的加载状态至少显示 `next_ui::jobs::RETRY_MIN`，不要让失败结果一闪而过。
-- 版本号来自仓库根目录的 `VERSION`（四段数字）；内部测试版（`desktop` 默认功能 `internal-preview`）构建后 30 天到期。
+- 版本号来自仓库根目录的 `VERSION`（四段数字）；内部测试版（`desktop` 的 `internal-preview` 功能，正式版不带）构建后 30 天到期。
 - 愚人节彩蛋（`next-ui/src/widgets.rs` 的 `DodgeArena`）：4 月 1 日主按钮会躲开鼠标，右上角“投降”按钮让它们归位；键盘仍能操作，PE、自动化测试和定制版（除非设置 `LR_BRAND_FEATURE_APRIL_FOOLS=1`）里不触发。测试构建可用环境变量 `LETRECOVERY_APRIL_FOOLS=1` 随时试。
 
 ## 提交前

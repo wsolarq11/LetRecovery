@@ -50,6 +50,8 @@ pub struct Settings {
 pub struct Simulated {
     real: Arc<dyn Backend>,
     settings: Mutex<Settings>,
+    /// 勾选的预装软件
+    preinstalled: Mutex<Vec<ItemRef>>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -68,6 +70,7 @@ impl Simulated {
         Simulated {
             real,
             settings: Mutex::new(settings),
+            preinstalled: Mutex::default(),
         }
     }
 
@@ -701,10 +704,24 @@ impl Backend for Simulated {
     }
     fn set_advanced_text(&self, _: &str, _: &str) {}
     fn save_advanced(&self) {}
-    fn preinstall_options(&self) -> Vec<(String, String, bool)> {
-        self.samples().preinstall_options()
+    fn preinstall(&self) -> Vec<PreinstallChoice> {
+        let chosen = lock(&self.preinstalled).clone();
+        self.samples()
+            .preinstall()
+            .into_iter()
+            .map(|choice| PreinstallChoice {
+                on: chosen.contains(&choice.item),
+                ..choice
+            })
+            .collect()
     }
-    fn set_preinstall(&self, _: &[String]) {}
+    fn set_preinstall(&self, items: &[ItemRef], on: bool) {
+        let mut chosen = lock(&self.preinstalled);
+        chosen.retain(|item| !items.contains(item));
+        if on {
+            chosen.extend(items);
+        }
+    }
     fn set_custom_unattend(&self, _: Option<&Path>) -> Result<(), String> {
         Ok(())
     }
@@ -1165,11 +1182,21 @@ impl Samples {
         }
         Ok(items)
     }
-    fn preinstall_options(&self) -> Vec<(String, String, bool)> {
-        vec![
-            ("7zip".into(), "压缩 · 7-Zip".into(), true),
-            ("vscode".into(), "开发 · Visual Studio Code".into(), false),
-        ]
+    fn preinstall(&self) -> Vec<PreinstallChoice> {
+        let groups = self
+            .load_catalogue()
+            .map(|cat| cat.software)
+            .unwrap_or_default();
+        let items = groups.iter().enumerate().flat_map(|(group, g)| {
+            (0..g.rows.len()).map(move |index| ItemRef::Software { group, index })
+        });
+        items
+            .map(|item| PreinstallChoice {
+                item,
+                on: false,
+                built_in: false,
+            })
+            .collect()
     }
     fn quick_view(&self) -> QuickView {
         const GB: u64 = 1 << 30;
